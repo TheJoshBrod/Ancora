@@ -8,7 +8,6 @@ OFFSET_STEP_S = 0.005
 
 
 def match_onsets(ref_times, pred_times, tol=ONSET_TOLERANCE_S):
-    # greedy one-to-one, closest pairs first; returns sorted (ref_index, pred_index)
     ref, pred = np.asarray(ref_times, dtype=np.float64), np.asarray(pred_times, dtype=np.float64)
     pred_order = np.argsort(pred, kind='stable')
     pred_sorted = pred[pred_order]
@@ -34,8 +33,6 @@ def _anchor_lane(frets):
 
 
 def score_chart(ref, pred, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, step=OFFSET_STEP_S):
-    # ref, pred: [(time_s, frets, ...)]; pred is shifted by the global offset that matches the
-    # most onsets, since charts often sit a constant offset from the audio
     ref_t = np.array([e[0] for e in ref], dtype=np.float64)
     pred_t = np.array([e[0] for e in pred], dtype=np.float64)
     ref_f = [e[1] for e in ref]
