@@ -297,8 +297,6 @@ def parse_song(folder_path, difficulty='medium'):
 
 
 def _sync_track(beat_times, resolution):
-    # tick 0 is audio time 0: lead-in beats fill the gap before the first beat, and each
-    # tempo absorbs the rounding of the ones before it so notes never drift off the audio
     beats = np.asarray(beat_times, dtype=np.float64)
     if len(beats) < 2 or beats[0] < 0 or np.any(np.diff(beats) <= 0):
         raise ValueError('beat_times must be increasing, non-negative and have 2+ beats')
@@ -314,7 +312,6 @@ def _sync_track(beat_times, resolution):
 
 
 def export_chart(path, notes, beat_times, name='', artist='', charter='Ancora', resolution=192):
-    # notes: {difficulty: [(beat, frets, sustain_beats)]}, as detokenize returns them
     tempos, lead_in = _sync_track(beat_times, resolution)
 
     def quoted(text):
