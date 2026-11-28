@@ -1,8 +1,10 @@
 import itertools
+import math
 
 import numpy as np
 
 from ancora.data.preprocess import sustain_cutoff_beats
+from ancora.data.tokenizer.constants import SUBDIV
 from ancora.data.tokenizer.services import detokenize, times_from_beat_positions, tokenize
 
 ONSET_TOLERANCE_S = 0.1
@@ -23,6 +25,7 @@ SUMMARY_KEYS = (
     'count_ratio',
     'offset_s',
 )
+SUBDIVISIONS = {1: '4th', 2: '8th', 3: '12th', 4: '16th', 6: '24th', 8: '32nd'}
 
 
 def match_onsets(ref_times, pred_times, tol=ONSET_TOLERANCE_S):
@@ -58,7 +61,24 @@ def _mean(values):
     return float(np.mean(values)) if len(values) else 0.0
 
 
-def score_chart(ref, pred, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, step=OFFSET_STEP_S):
+def subdivision_labels(times_s, beat_times_s):
+    steps = np.round(np.mod(_beat_positions(times_s, beat_times_s), 1) * SUBDIV).astype(int)
+    return [SUBDIVISIONS.get(SUBDIV // math.gcd(int(k) % SUBDIV, SUBDIV), 'other') for k in steps]
+
+
+def _subdivision_counts(ref_t, pred_t, beats, tol):
+    ref_c = np.array(subdivision_labels(ref_t, beats))
+    pred_c = np.array(subdivision_labels(pred_t, beats))
+    return {
+        c: (len(match_onsets(ref_t[ref_c == c], pred_t[pred_c == c], tol)), *counts)
+        for c in [*SUBDIVISIONS.values(), 'other']
+        if any(counts := (int((ref_c == c).sum()), int((pred_c == c).sum())))
+    }
+
+
+def score_chart(
+    ref, pred, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, step=OFFSET_STEP_S, beats=None
+):
     ref_t = np.array([e[0] for e in ref], dtype=np.float64)
     pred_t = np.array([e[0] for e in pred], dtype=np.float64)
     ref_f, pred_f = [e[1] for e in ref], [e[1] for e in pred]
@@ -103,6 +123,9 @@ def score_chart(ref, pred, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, step=
         'n_ref': n_ref,
         'n_pred': n_pred,
         'n_match': n_match,
+        'subdivisions': {}
+        if beats is None
+        else _subdivision_counts(ref_t, pred_t + offset, beats, tol),
     }
 
 
@@ -121,11 +144,28 @@ def evaluate(songs, predict, **score_kw):
         {
             'song_id': song_id,
             'difficulty': d,
-            **score_chart(playable_events(chart, d), predict(song_id, d, beats), **score_kw),
+            **score_chart(
+                playable_events(chart, d),
+                predict(song_id, d, beats),
+                beats=chart.beat_times(),
+                **score_kw,
+            ),
         }
         for song_id, chart, beats in songs
         for d in chart.difficulties_present()
     ]
+
+
+def _pooled_subdivisions(rows):
+    totals = {}
+    for r in rows:
+        for c, counts in r.get('subdivisions', {}).items():
+            totals[c] = [a + b for a, b in zip(totals.get(c, (0, 0, 0)), counts, strict=True)]
+    return {
+        c: {'f1': _f1(*totals[c]), 'n_ref': totals[c][1]}
+        for c in [*SUBDIVISIONS.values(), 'other']
+        if c in totals
+    }
 
 
 def summarize(rows):
@@ -137,6 +177,7 @@ def summarize(rows):
             'n_charts': len(g),
             'f1_pooled': _f1(*(sum(r[k] for r in g) for k in ('n_match', 'n_ref', 'n_pred'))),
             **{k: _mean([r[k] for r in g]) for k in SUMMARY_KEYS},
+            'f1_by_subdivision': _pooled_subdivisions(g),
         }
         for name, g in groups.items()
     }
