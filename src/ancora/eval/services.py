@@ -66,13 +66,14 @@ def subdivision_labels(times_s, beat_times_s):
     return [SUBDIVISIONS.get(SUBDIV // math.gcd(int(k) % SUBDIV, SUBDIV), 'other') for k in steps]
 
 
-def _subdivision_counts(ref_t, pred_t, beats, tol):
-    ref_c = np.array(subdivision_labels(ref_t, beats))
-    pred_c = np.array(subdivision_labels(pred_t, beats))
+def _subdivision_counts(ref_t, matches, beats):
+    labels = np.array(subdivision_labels(ref_t, beats))
+    hit = np.zeros(len(ref_t), dtype=bool)
+    hit[[r for r, _ in matches]] = True
     return {
-        c: (len(match_onsets(ref_t[ref_c == c], pred_t[pred_c == c], tol)), *counts)
+        c: (int(hit[labels == c].sum()), n)
         for c in [*SUBDIVISIONS.values(), 'other']
-        if any(counts := (int((ref_c == c).sum()), int((pred_c == c).sum())))
+        if (n := int((labels == c).sum()))
     }
 
 
@@ -123,9 +124,7 @@ def score_chart(
         'n_ref': n_ref,
         'n_pred': n_pred,
         'n_match': n_match,
-        'subdivisions': {}
-        if beats is None
-        else _subdivision_counts(ref_t, pred_t + offset, beats, tol),
+        'subdivisions': {} if beats is None else _subdivision_counts(ref_t, matches, beats),
     }
 
 
@@ -160,9 +159,9 @@ def _pooled_subdivisions(rows):
     totals = {}
     for r in rows:
         for c, counts in r.get('subdivisions', {}).items():
-            totals[c] = [a + b for a, b in zip(totals.get(c, (0, 0, 0)), counts, strict=True)]
+            totals[c] = [a + b for a, b in zip(totals.get(c, (0, 0)), counts, strict=True)]
     return {
-        c: {'f1': _f1(*totals[c]), 'n_ref': totals[c][1]}
+        c: {'recall': totals[c][0] / totals[c][1], 'n_ref': totals[c][1]}
         for c in [*SUBDIVISIONS.values(), 'other']
         if c in totals
     }
@@ -177,7 +176,7 @@ def summarize(rows):
             'n_charts': len(g),
             'f1_pooled': _f1(*(sum(r[k] for r in g) for k in ('n_match', 'n_ref', 'n_pred'))),
             **{k: _mean([r[k] for r in g]) for k in SUMMARY_KEYS},
-            'f1_by_subdivision': _pooled_subdivisions(g),
+            'recall_by_subdivision': _pooled_subdivisions(g),
         }
         for name, g in groups.items()
     }

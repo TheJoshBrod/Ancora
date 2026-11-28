@@ -130,13 +130,14 @@ def test_subdivision_labels():
     assert labels == ['4th', '8th', '12th', '16th', '24th', '32nd', 'other']
 
 
-def test_f1_by_subdivision_is_pooled_per_class():
+def test_recall_by_subdivision_uses_reference_labels():
     beats = np.arange(40) * 0.5 + 1.0
     positions = np.array([b + f for b in range(0, 36, 3) for f in (0, 0.5, 1 / 3)])
     times = np.interp(positions, np.arange(40), beats)
     ref = _chart(times, [G] * len(times))
-    pred = _chart(times[np.mod(positions, 1).round(3) != 0.333], [G] * 24)
+    kept = times[np.mod(positions, 1).round(3) != 0.333]
+    pred = _chart(kept + np.tile([0.012, -0.012], 12), [G] * 24)
     rows = [{'song_id': 'a', 'difficulty': 'expert', **score_chart(ref, pred, beats=beats)}]
-    by = summarize(rows)['expert']['f1_by_subdivision']
-    assert by['4th'] == {'f1': 1, 'n_ref': 12} and by['8th'] == {'f1': 1, 'n_ref': 12}
-    assert by['12th'] == {'f1': 0, 'n_ref': 12}
+    by = summarize(rows)['expert']['recall_by_subdivision']
+    assert by['4th'] == {'recall': 1, 'n_ref': 12} and by['8th'] == {'recall': 1, 'n_ref': 12}
+    assert by['12th'] == {'recall': 0, 'n_ref': 12}
