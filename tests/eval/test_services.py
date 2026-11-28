@@ -1,13 +1,23 @@
 import numpy as np
 import pytest
+from test_factories import write_chart
 
-from ancora.eval.services import match_onsets, score_chart
+from ancora.data.chart.services import load_chart
+from ancora.eval.services import (
+    evaluate,
+    match_onsets,
+    oracle,
+    paired_compare,
+    score_chart,
+    summarize,
+)
 
 G, R, Y, B, OPEN = 1, 2, 4, 8, 32
 
 
-def _chart(times, frets):
-    return [(float(t), f, 0.0) for t, f in zip(times, frets, strict=True)]
+def _chart(times, frets, sustains=None):
+    sustains = sustains or [0.0] * len(times)
+    return [(float(t), f, s) for t, f, s in zip(times, frets, sustains, strict=True)]
 
 
 def test_match_onsets_prefers_closest_pairs():
@@ -52,3 +62,61 @@ def test_contour_rewards_same_motion_on_other_lanes():
 def test_empty_prediction():
     s = score_chart(_chart([1, 2], [G, R]), [])
     assert s['f1'] == 0 and s['recall'] == 0 and s['count_ratio'] == 0
+
+
+def test_tight_tolerances_and_no_offset():
+    ref = _chart(np.arange(10) + 1.0, [G] * 10)
+    jitter = _chart(np.arange(10) + 1.0 + np.tile([0.03, -0.03], 5), [G] * 10)
+    s = score_chart(ref, jitter)
+    assert s['f1'] == 1 and s['f1_50ms'] == 1 and s['f1_20ms'] == 0
+    late = score_chart(ref, _chart(np.arange(10) + 1.13, [G] * 10))
+    assert late['f1'] == 1 and late['f1_20ms'] == 1 and late['f1_no_offset'] == 0
+
+
+def test_chord_and_sustain_accuracy():
+    ref = _chart([1, 2, 3], [G, G | R, G | R | Y], [0.0, 0.5, 1.0])
+    pred = _chart([1, 2, 3], [R, Y | B, G | R], [0.05, 0.55, 0.5])
+    s = score_chart(ref, pred)
+    assert s['chord_accuracy'] == pytest.approx(2 / 3)
+    assert s['sustain_accuracy'] == pytest.approx(2 / 3)
+
+
+def test_summarize_reports_per_difficulty_and_pooled():
+    rows = [
+        {
+            'song_id': 'a',
+            'difficulty': 'expert',
+            **score_chart(_chart([1, 2], [G, R]), _chart([1, 2], [G, R])),
+        },
+        {'song_id': 'b', 'difficulty': 'expert', **score_chart(_chart([1, 2, 3, 4], [G] * 4), [])},
+        {'song_id': 'a', 'difficulty': 'easy', **score_chart(_chart([1], [G]), _chart([1], [G]))},
+    ]
+    s = summarize(rows)
+    assert s['expert']['n_charts'] == 2 and s['expert']['f1'] == pytest.approx(0.5)
+    assert s['expert']['f1_pooled'] == pytest.approx(2 * 2 / (6 + 2))
+    assert s['easy']['f1'] == 1 and s['all']['n_charts'] == 3
+
+
+def test_paired_compare_averages_songs_first():
+    a = [{'song_id': s, 'difficulty': d, 'f1': 0.5} for s in 'abcdef' for d in ('easy', 'expert')]
+    b = [{**r, 'f1': 0.6} for r in a]
+    c = paired_compare(a, b)
+    assert c['n_songs'] == 6 and c['better'] == 6 and c['p_value'] < 0.05
+    assert c['mean_delta'] == pytest.approx(0.1)
+    same = paired_compare(a, a)
+    assert same['tie'] == 6 and same['p_value'] == 1
+
+
+def test_oracle_on_chart_and_shifted_beats(tmp_path):
+    write_chart(tmp_path / 'song')
+    chart = load_chart(tmp_path / 'song')
+    assert chart is not None
+    beats = chart.beat_times()
+    for grid in (beats, beats + 0.004):
+        rows = evaluate([('s', chart, grid)], oracle({'s': chart}), max_offset=0)
+        by_diff = {r['difficulty']: r for r in rows}
+        assert by_diff.keys() == {'medium', 'expert'}
+        assert all(r['f1_20ms'] == 1 and r['lane_accuracy'] == 1 for r in rows)
+        # the medium blue sustain runs under the next note, and tokens end it there
+        assert by_diff['medium']['sustain_accuracy'] == pytest.approx(4 / 5)
+        assert by_diff['expert']['sustain_accuracy'] == 1
