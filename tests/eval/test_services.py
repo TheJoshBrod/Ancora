@@ -28,6 +28,29 @@ def test_match_onsets_prefers_closest_pairs():
     assert match_onsets([], [1.0]) == [] and match_onsets([1.0], []) == []
 
 
+def test_match_onsets_keeps_the_most_pairs():
+    assert match_onsets([1.00, 1.10], [1.09, 1.15]) == [(0, 0), (1, 1)]
+    ref = np.arange(16) * 0.075 + 1.0
+    pred = ref + np.random.default_rng(0).uniform(-0.09, 0.09, 16)
+    assert len(match_onsets(ref, pred)) == 16
+
+
+def test_evaluate_uses_one_offset_per_song(tmp_path):
+    write_chart(tmp_path / 'song')
+    chart = load_chart(tmp_path / 'song')
+    assert chart is not None
+    exact = oracle({'s': chart})
+    shift = {'medium': 0.03, 'expert': -0.03}
+
+    def predict(song_id, d, beats):
+        return [(t + shift[d], f, s) for t, f, s in exact(song_id, d, beats)]
+
+    rows = evaluate([('s', chart, chart.beat_times())], predict, tol=0.01, step=0.01)
+    by_diff = {r['difficulty']: r for r in rows}
+    assert [r['offset_s'] for r in rows] == pytest.approx([-0.03, -0.03])
+    assert by_diff['medium']['f1'] == 1 and by_diff['expert']['f1'] == 0
+
+
 def test_identical_charts_score_perfectly():
     ref = _chart([1, 1.5, 2, 2.5], [G, R, Y | B, OPEN])
     s = score_chart(ref, ref)

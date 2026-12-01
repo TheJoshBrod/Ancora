@@ -28,23 +28,47 @@ SUMMARY_KEYS = (
 SUBDIVISIONS = {1: '4th', 2: '8th', 3: '12th', 4: '16th', 6: '24th', 8: '32nd'}
 
 
+def _score_at(row_lo, row, j):
+    return row[min(j - row_lo, len(row) - 1)][0]
+
+
 def match_onsets(ref_times, pred_times, tol=ONSET_TOLERANCE_S):
+    # Most pairs within tol, then least total error. With equal windows in 1-D, crossing matches
+    # can be uncrossed without losing a pair or adding error, so aligning sorted onsets is optimal.
     ref, pred = np.asarray(ref_times, dtype=np.float64), np.asarray(pred_times, dtype=np.float64)
-    pred_order = np.argsort(pred, kind='stable')
-    pred_sorted = pred[pred_order]
-    lo = np.searchsorted(pred_sorted, ref - tol, side='left')
-    hi = np.searchsorted(pred_sorted, ref + tol, side='right')
-    pairs = sorted(
-        (abs(ref[r] - pred_sorted[p]), r, int(pred_order[p]))
-        for r in range(len(ref))
-        for p in range(lo[r], hi[r])
-    )
-    used_ref, used_pred, matches = set(), set(), []
-    for _, r, p in pairs:
-        if r not in used_ref and p not in used_pred:
-            used_ref.add(r)
-            used_pred.add(p)
-            matches.append((r, p))
+    if not len(ref):
+        return []
+    ref_order, pred_order = np.argsort(ref, kind='stable'), np.argsort(pred, kind='stable')
+    r_s, p_s = ref[ref_order], pred[pred_order]
+    lo = np.searchsorted(p_s, r_s - tol, side='left')
+    hi = np.searchsorted(p_s, r_s + tol, side='right')
+
+    rows = []
+    prev_lo, prev = 0, [((0, 0.0), 'skip_ref')]
+    for i in range(len(r_s)):
+        row = [(_score_at(prev_lo, prev, lo[i]), 'skip_ref')]
+        for j in range(lo[i] + 1, hi[i] + 1):
+            n, err = _score_at(prev_lo, prev, j - 1)
+            row.append(
+                max(
+                    (_score_at(prev_lo, prev, j), 'skip_ref'),
+                    (row[-1][0], 'skip_pred'),
+                    ((n + 1, err - abs(r_s[i] - p_s[j - 1])), 'match'),
+                    key=lambda c: c[0],
+                )
+            )
+        rows.append((int(lo[i]), row))
+        prev_lo, prev = int(lo[i]), row
+
+    matches, j = [], int(hi[-1])
+    for i in reversed(range(len(r_s))):
+        row_lo, row = rows[i]
+        j = min(j, row_lo + len(row) - 1)
+        while row[j - row_lo][1] == 'skip_pred':
+            j -= 1
+        if row[j - row_lo][1] == 'match':
+            matches.append((int(ref_order[i]), int(pred_order[j - 1])))
+            j -= 1
     return sorted(matches)
 
 
@@ -77,23 +101,42 @@ def _subdivision_counts(ref_t, matches, beats):
     }
 
 
+def _times(events):
+    return np.array([e[0] for e in events], dtype=np.float64)
+
+
+def best_offset(charts, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, step=OFFSET_STEP_S):
+    n_steps = round(max_offset / step)
+    best_key, offset = None, 0.0
+    for k in range(-n_steps, n_steps + 1):
+        n_found, errors = 0, []
+        for ref_t, pred_t in charts:
+            shifted = pred_t + k * step
+            found = match_onsets(ref_t, shifted, tol)
+            n_found += len(found)
+            errors += [abs(ref_t[r] - shifted[p]) for r, p in found]
+        key = (n_found, -np.mean(errors) if errors else 0.0, -abs(k))
+        if best_key is None or key > best_key:
+            best_key, offset = key, k * step
+    return offset
+
+
 def score_chart(
-    ref, pred, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, step=OFFSET_STEP_S, beats=None
+    ref,
+    pred,
+    tol=ONSET_TOLERANCE_S,
+    max_offset=MAX_OFFSET_S,
+    step=OFFSET_STEP_S,
+    beats=None,
+    offset=None,
 ):
-    ref_t = np.array([e[0] for e in ref], dtype=np.float64)
-    pred_t = np.array([e[0] for e in pred], dtype=np.float64)
+    ref_t, pred_t = _times(ref), _times(pred)
     ref_f, pred_f = [e[1] for e in ref], [e[1] for e in pred]
     ref_s, pred_s = [e[2] for e in ref], [e[2] for e in pred]
 
-    n_steps = round(max_offset / step)
-    best_key, offset, matches = None, 0.0, []
-    for k in range(-n_steps, n_steps + 1):
-        shifted = pred_t + k * step
-        found = match_onsets(ref_t, shifted, tol)
-        err = np.mean([abs(ref_t[r] - shifted[p]) for r, p in found]) if found else 0.0
-        key = (len(found), -err, -abs(k))
-        if best_key is None or key > best_key:
-            best_key, offset, matches = key, k * step, found
+    if offset is None:
+        offset = best_offset([(ref_t, pred_t)], tol, max_offset, step)
+    matches = match_onsets(ref_t, pred_t + offset, tol)
     n_ref, n_pred, n_match = len(ref), len(pred), len(matches)
 
     steps = [
@@ -138,21 +181,25 @@ def playable_events(chart, difficulty):
     ]
 
 
-def evaluate(songs, predict, **score_kw):
-    return [
-        {
-            'song_id': song_id,
-            'difficulty': d,
-            **score_chart(
-                playable_events(chart, d),
-                predict(song_id, d, beats),
-                beats=chart.beat_times(),
-                **score_kw,
-            ),
+def evaluate(songs, predict, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, step=OFFSET_STEP_S):
+    rows = []
+    for song_id, chart, beats in songs:
+        charts = {
+            d: (playable_events(chart, d), predict(song_id, d, beats))
+            for d in chart.difficulties_present()
         }
-        for song_id, chart, beats in songs
-        for d in chart.difficulties_present()
-    ]
+        offset = best_offset(
+            [(_times(ref), _times(pred)) for ref, pred in charts.values()], tol, max_offset, step
+        )
+        rows += [
+            {
+                'song_id': song_id,
+                'difficulty': d,
+                **score_chart(ref, pred, tol, beats=chart.beat_times(), offset=offset),
+            }
+            for d, (ref, pred) in charts.items()
+        ]
+    return rows
 
 
 def _pooled_subdivisions(rows):
