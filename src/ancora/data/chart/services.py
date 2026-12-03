@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 import mido
+import numpy as np
 
 from ancora.data.chart.constants import (
     CHART_SECTIONS,
@@ -293,3 +294,52 @@ def parse_song(folder_path, difficulty='medium'):
     if chart is None:
         return None
     return chart.events_seconds(difficulty) or None
+
+
+def _sync_track(beat_times, resolution):
+    beats = np.asarray(beat_times, dtype=np.float64)
+    if len(beats) < 2 or beats[0] < 0 or np.any(np.diff(beats) <= 0):
+        raise ValueError('beat_times must be increasing, non-negative and have 2+ beats')
+    lead_in = max(1, round(beats[0] / np.median(np.diff(beats)))) if beats[0] > 0 else 0
+    grid = np.concatenate([np.linspace(0.0, beats[0], lead_in, endpoint=False), beats])
+    tempos, now = [], 0.0
+    for i in range(len(grid) - 1):
+        milli_bpm = round(60000 / (grid[i + 1] - now))
+        now += 60000 / milli_bpm
+        if not tempos or tempos[-1][1] != milli_bpm:
+            tempos.append((i * resolution, milli_bpm))
+    return tempos, lead_in
+
+
+def export_chart(path, notes, beat_times, name='', artist='', charter='Ancora', resolution=192):
+    tempos, lead_in = _sync_track(beat_times, resolution)
+
+    def quoted(text):
+        return str(text).replace('"', "'")
+
+    lines = ['[Song]', '{', f'  Name = "{quoted(name)}"', f'  Artist = "{quoted(artist)}"']
+    lines += [f'  Charter = "{quoted(charter)}"', '  Offset = 0', f'  Resolution = {resolution}']
+    lines += ['}', '[SyncTrack]', '{', '  0 = TS 4']
+    lines += [f'  {tick} = B {milli_bpm}' for tick, milli_bpm in tempos]
+    lines += ['}', '[Events]', '{', '}']
+    sections = {d: s for s, d in CHART_SECTIONS.items()}
+    for diff in DIFFICULTIES:
+        if not notes.get(diff):
+            continue
+        lines += [f'[{sections[diff]}]', '{']
+        for beat, frets, sustain in notes[diff]:
+            tick, length = round((beat + lead_in) * resolution), round(sustain * resolution)
+            lanes = [lane for lane in range(5) if frets >> lane & 1]
+            lanes += [7] if frets & OPEN_BIT else []
+            lines += [f'  {tick} = N {lane} {length}' for lane in lanes]
+        lines.append('}')
+    Path(path).write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def export_song_ini(path, name, artist, charter='Ancora', song_length_s=None):
+    fields = {'name': name, 'artist': artist, 'charter': charter}
+    if song_length_s:
+        fields['song_length'] = round(song_length_s * 1000)
+    Path(path).write_text(
+        '[song]\n' + ''.join(f'{k} = {v}\n' for k, v in fields.items()), encoding='utf-8'
+    )
