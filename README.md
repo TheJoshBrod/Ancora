@@ -54,7 +54,8 @@ uv run pytest
 
 To build a training dataset from your Clone Hero songs, see
 [docs/preprocessing.md](docs/preprocessing.md); to train on it, see
-[docs/training.md](docs/training.md).
+[docs/training.md](docs/training.md); to score a charter, see
+[docs/evaluation.md](docs/evaluation.md).
 
 | Path | Contents |
 | --- | --- |
