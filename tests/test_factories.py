@@ -1,9 +1,13 @@
+import json
 import wave
+from pathlib import Path
 
 import mido
 import numpy as np
 
 from ancora.data.audio.constants import SR
+from ancora.data.tokenizer.constants import SUBDIV
+from ancora.data.tokenizer.services import tokenize
 
 CHART = """[Song]
 {
@@ -108,3 +112,38 @@ def write_mid(path):
         last = tick
     mid.tracks.append(g)
     mid.save(path)
+
+
+def write_training_song(data_dir, song_id, n_beats=12, frets=(1, 2, 4), seed=0):
+    rng = np.random.default_rng(seed)
+    song_dir = Path(data_dir) / 'tokens' / song_id
+    song_dir.mkdir(parents=True, exist_ok=True)
+    beats = 1.0 + 0.5 * np.arange(n_beats)
+    starts = np.arange(n_beats - 1, dtype=np.float64)
+    medium = tokenize(
+        starts, starts + 0.5, [frets[i % len(frets)] for i in range(len(starts))], n_beats=n_beats
+    )
+    halves = np.arange(0, n_beats - 1, 0.5)
+    expert = tokenize(
+        halves, halves, [frets[i % len(frets)] for i in range(len(halves))], n_beats=n_beats
+    )
+    np.savez(
+        song_dir / 'tokens.npz',
+        medium_chart_tokens=medium.tokens,
+        medium_chart_sustain=medium.sustain,
+        expert_chart_tokens=expert.tokens,
+        expert_chart_sustain=expert.sustain,
+    )
+    np.savez(song_dir / 'chart.npz', beats_chart=beats)
+    n_mel = (n_beats - 1) * SUBDIV + 1
+    np.save(song_dir / 'mel_beat48.npy', rng.normal(size=(n_mel, 80)).astype(np.float16))
+    n_codes = int(np.ceil((beats[-1] + 1) * 75))
+    np.save(song_dir / 'audio_codes.npy', rng.integers(0, 1024, (8, n_codes)).astype(np.int16))
+    return beats
+
+
+def write_training_data(data_dir, train=('a', 'b'), val=('c',)):
+    for i, song_id in enumerate([*train, *val]):
+        write_training_song(data_dir, song_id, seed=i)
+    split = {'train': list(train), 'val': list(val), 'test': []}
+    (Path(data_dir) / 'dataset_split.json').write_text(json.dumps(split))
