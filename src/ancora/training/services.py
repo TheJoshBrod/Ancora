@@ -1,0 +1,182 @@
+import json
+import logging
+import math
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset
+
+from ancora.data.chart.constants import DIFFICULTIES
+from ancora.data.tokenizer.constants import BEAT, PAD
+from ancora.data.tokenizer.services import lane_shift
+from ancora.model.constants import FEATURE_FILES
+from ancora.model.schemas import ModelConfig
+from ancora.model.services import ChartModel, audio_window, chart_loss, save_model, token_window
+from ancora.training.constants import MAX_FRET
+from ancora.training.schemas import TrainConfig
+
+logger = logging.getLogger(__name__)
+
+
+class WindowDataset(Dataset):
+    def __init__(self, data_dir, song_ids, features, window_beats, train, lane_shift_p=0.0):
+        self.features, self.window, self.train = features, window_beats, train
+        self.lane_shift_p = lane_shift_p
+        self.audio, self.charts, self.items = {}, {}, []
+        for song_id in song_ids:
+            song_dir = Path(data_dir) / 'tokens' / song_id
+            feature_path = song_dir / f'{FEATURE_FILES[features]}.npy'
+            if not feature_path.exists():
+                logger.warning("Skipping %s: no %s", song_id, feature_path.name)
+                continue
+            beats = np.load(song_dir / 'chart.npz')['beats_chart']
+            self.audio[song_id] = (np.load(feature_path, mmap_mode='r'), beats)
+            tokens = np.load(song_dir / 'tokens.npz')
+            for d in DIFFICULTIES:
+                if f'{d}_chart_tokens' not in tokens:
+                    continue
+                tok = tokens[f'{d}_chart_tokens'].astype(np.int64)
+                self.charts[song_id, d] = (tok, tokens[f'{d}_chart_sustain'].astype(np.int64))
+                n_beats = min(int((tok == BEAT).sum()), len(beats))
+                self.items += [(song_id, d, s, n_beats) for s in range(0, n_beats, window_beats)]
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, i):
+        song_id, d, start, n_total = self.items[i]
+        if self.train:
+            start = min(start + int(torch.randint(self.window, ())), n_total - 1)
+        n_beats = min(self.window, n_total - start)
+        tokens, sustain = self.charts[song_id, d]
+        seq, sus = token_window(tokens, sustain, start, n_beats)
+        if self.train and float(torch.rand(())) < self.lane_shift_p:
+            shift = 1 if float(torch.rand(())) < 0.5 else -1
+            shifted = lane_shift(seq, 0, len(seq), shift, max_fret=MAX_FRET[d])
+            seq = seq if shifted is None else shifted
+        features, beats = self.audio[song_id]
+        audio, mask = audio_window(features, self.features, beats, start, n_beats)
+        return {
+            'audio': audio,
+            'audio_mask': mask,
+            'tokens': torch.as_tensor(seq),
+            'sustain': torch.as_tensor(sus),
+            'difficulty': DIFFICULTIES.index(d),
+        }
+
+
+def collate(batch):
+    pad = nn.utils.rnn.pad_sequence
+    return {
+        'audio': pad([b['audio'] for b in batch], batch_first=True),
+        'audio_mask': pad([b['audio_mask'] for b in batch], batch_first=True, padding_value=True),
+        'tokens': pad([b['tokens'] for b in batch], batch_first=True, padding_value=PAD),
+        'sustain': pad([b['sustain'] for b in batch], batch_first=True, padding_value=-1),
+        'difficulty': torch.tensor([b['difficulty'] for b in batch]),
+    }
+
+
+def warmup_cosine(step, warmup, total):
+    if step < warmup:
+        return (step + 1) / warmup
+    progress = (step - warmup) / max(1, total - warmup)
+    return 0.5 * (1 + math.cos(math.pi * min(progress, 1.0)))
+
+
+def batch_loss(model, batch, device):
+    tokens = batch['tokens'].to(device)
+    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == 'cuda'):
+        token_logits, sustain_logits = model(
+            batch['audio'].to(device),
+            batch['audio_mask'].to(device),
+            tokens[:, :-1],
+            batch['difficulty'].to(device),
+        )
+    return chart_loss(
+        token_logits, sustain_logits, tokens[:, 1:], batch['sustain'][:, :-1].to(device)
+    )
+
+
+@torch.no_grad()
+def validation_loss(model, loader, device, sustain_weight):
+    model.eval()
+    totals = [batch_loss(model, b, device) for b in loader]
+    model.train()
+    if not totals:
+        return None
+    return float(np.mean([float(t + sustain_weight * s) for t, s in totals]))
+
+
+def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
+    torch.manual_seed(config.seed)
+    data_dir, out_dir = Path(data_dir), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    device = torch.device(config.device or ('cuda' if torch.cuda.is_available() else 'cpu'))
+    split = json.loads((data_dir / 'dataset_split.json').read_text())
+    window = model_config.window_beats
+    train_set = WindowDataset(
+        data_dir, split['train'], model_config.features, window, True, config.lane_shift_p
+    )
+    val_set = WindowDataset(data_dir, split['val'], model_config.features, window, False)
+    loader_kw = {
+        'batch_size': config.batch_size,
+        'collate_fn': collate,
+        'num_workers': config.num_workers,
+    }
+    train_loader = DataLoader(train_set, shuffle=True, **loader_kw)
+    val_loader = DataLoader(val_set, **loader_kw)
+    logger.info("%d train windows, %d val windows", len(train_set), len(val_set))
+
+    model = ChartModel(model_config).to(device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=config.lr, weight_decay=config.weight_decay
+    )
+    total_steps = config.epochs * math.ceil(len(train_loader) / config.grad_accum)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer, lambda s: warmup_cosine(s, config.warmup_steps, total_steps)
+    )
+    (out_dir / 'config.json').write_text(
+        json.dumps({'model': asdict(model_config), 'train': asdict(config)}, indent=2) + '\n'
+    )
+
+    best = math.inf
+    for epoch in range(config.epochs):
+        token_sum, sustain_sum = 0.0, 0.0
+        for i, batch in enumerate(train_loader):
+            token, sustain = batch_loss(model, batch, device)
+            ((token + config.sustain_weight * sustain) / config.grad_accum).backward()
+            token_sum += float(token.detach())
+            sustain_sum += float(sustain.detach())
+            if (i + 1) % config.grad_accum == 0 or i + 1 == len(train_loader):
+                nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad(set_to_none=True)
+        n = max(1, len(train_loader))
+        train_loss = (token_sum + config.sustain_weight * sustain_sum) / n
+        val_loss = validation_loss(model, val_loader, device, config.sustain_weight)
+        metrics = {
+            'epoch': epoch + 1,
+            'train_token_loss': token_sum / n,
+            'train_sustain_loss': sustain_sum / n,
+            'train_loss': train_loss,
+            'val_loss': val_loss,
+            'lr': scheduler.get_last_lr()[0],
+        }
+        with (out_dir / 'metrics.jsonl').open('a') as f:
+            f.write(json.dumps(metrics) + '\n')
+        logger.info(
+            "epoch %d  train %.4f  val %s",
+            epoch + 1,
+            train_loss,
+            'n/a' if val_loss is None else f'{val_loss:.4f}',
+        )
+        save_model(model, out_dir / 'last.pt', epoch=epoch + 1, val_loss=val_loss)
+        score = train_loss if val_loss is None else val_loss
+        if score < best:
+            best = score
+            save_model(model, out_dir / 'best.pt', epoch=epoch + 1, val_loss=val_loss)
+    return out_dir / 'best.pt'

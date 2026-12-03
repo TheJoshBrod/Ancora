@@ -1,10 +1,14 @@
 import numpy as np
 import pytest
 import torch
+from test_factories import write_training_data
 
 from ancora.charter.constants import ONSET_STYLES
 from ancora.charter.services import build_charter
 from ancora.data.audio.constants import SR
+from ancora.model.schemas import ModelConfig
+from ancora.training.schemas import TrainConfig
+from ancora.training.services import train
 
 BEATS = 1.0 + 0.5 * np.arange(20)
 N_HITS = 16
@@ -46,3 +50,18 @@ def test_gaps_become_sustains():
 
 def test_silence_gives_no_notes():
     assert build_charter('onset').chart(torch.zeros(1, SR * 11), BEATS, 'hard') == []
+
+
+def test_model_charter_charts_every_window(tmp_path):
+    write_training_data(tmp_path / 'data')
+    tiny = {'d_model': 32, 'n_heads': 2, 'encoder_layers': 1, 'decoder_layers': 1, 'ff_dim': 64}
+    checkpoint = train(
+        tmp_path / 'data',
+        tmp_path / 'run',
+        ModelConfig(window_beats=8, **tiny),
+        TrainConfig(epochs=1, batch_size=4, num_workers=0, device='cpu'),
+    )
+    charter = build_charter('model', checkpoint=checkpoint, device='cpu')
+    notes = charter.chart(_tones([440] * N_HITS), BEATS, 'medium')
+    assert all(0 <= b < len(BEATS) and 1 <= f <= 63 and s >= 0 for b, f, s in notes)
+    assert notes == sorted(notes)

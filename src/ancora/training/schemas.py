@@ -1,0 +1,17 @@
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    epochs: int = 50
+    batch_size: int = 16
+    lr: float = 3e-4
+    weight_decay: float = 0.01
+    warmup_steps: int = 500
+    grad_accum: int = 1
+    grad_clip: float = 1.0
+    sustain_weight: float = 1.0
+    lane_shift_p: float = 0.3
+    num_workers: int = 2
+    seed: int = 0
+    device: str = ''

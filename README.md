@@ -41,7 +41,8 @@ a real-vs-generated critic for best-of-N sampling; preference fine-tuning.
 
 ## Status
 
-Early-stage development. Preprocessing exists; there is no model yet.
+Early-stage development. Preprocessing, evaluation and a first model and trainer exist; the
+model has not been trained at scale.
 
 ## Development
 
@@ -52,11 +53,14 @@ uv run pytest
 ```
 
 To build a training dataset from your Clone Hero songs, see
-[docs/preprocessing.md](docs/preprocessing.md).
+[docs/preprocessing.md](docs/preprocessing.md); to train on it, see
+[docs/training.md](docs/training.md).
 
 | Path | Contents |
 | --- | --- |
 | `src/ancora/data/` | Chart parsing, tokenizer, audio features, preprocessing pipeline |
+| `src/ancora/model/` | Encoder-decoder chart model, windowing and constrained generation |
+| `src/ancora/training/` | Window dataset, lane-shift augmentation and the training loop |
 | `scripts/` | Thin command-line entry points (`preprocess.py`, `split.py`, ...) |
 | `docs/` | Usage docs |
 | `tests/` | pytest suite, mirroring `src/` |

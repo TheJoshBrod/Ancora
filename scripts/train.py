@@ -1,0 +1,56 @@
+import argparse
+import logging
+import sys
+
+from ancora.model.constants import FEATURE_FILES
+from ancora.model.schemas import ModelConfig
+from ancora.training.schemas import TrainConfig
+from ancora.training.services import train
+
+
+def main():
+    model_defaults, train_defaults = ModelConfig(), TrainConfig()
+    parser = argparse.ArgumentParser(
+        description='Train the chart model on preprocessed songs. See docs/training.md.'
+    )
+    parser.add_argument('--data', default='data', help='Preprocessed data folder (default: ./data)')
+    parser.add_argument('--out', required=True, help='Run folder for checkpoints and metrics')
+    parser.add_argument('--features', default=model_defaults.features, choices=list(FEATURE_FILES))
+    parser.add_argument('--window-beats', type=int, default=model_defaults.window_beats)
+    parser.add_argument('--d-model', type=int, default=model_defaults.d_model)
+    parser.add_argument('--layers', type=int, default=model_defaults.encoder_layers)
+    parser.add_argument('--epochs', type=int, default=train_defaults.epochs)
+    parser.add_argument('--batch-size', type=int, default=train_defaults.batch_size)
+    parser.add_argument('--lr', type=float, default=train_defaults.lr)
+    parser.add_argument('--grad-accum', type=int, default=train_defaults.grad_accum)
+    parser.add_argument('--lane-shift-p', type=float, default=train_defaults.lane_shift_p)
+    parser.add_argument('--workers', type=int, default=train_defaults.num_workers)
+    parser.add_argument('--seed', type=int, default=train_defaults.seed)
+    parser.add_argument('--device', default='', help='cuda or cpu (default: cuda if available)')
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
+    model_config = ModelConfig(
+        features=args.features,
+        window_beats=args.window_beats,
+        d_model=args.d_model,
+        encoder_layers=args.layers,
+        decoder_layers=args.layers,
+        ff_dim=4 * args.d_model,
+    )
+    train_config = TrainConfig(
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        lr=args.lr,
+        grad_accum=args.grad_accum,
+        lane_shift_p=args.lane_shift_p,
+        num_workers=args.workers,
+        seed=args.seed,
+        device=args.device,
+    )
+    best = train(args.data, args.out, model_config, train_config)
+    print(f'Best checkpoint: {best}')
+
+
+if __name__ == '__main__':
+    main()

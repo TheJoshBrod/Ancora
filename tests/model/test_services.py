@@ -1,0 +1,95 @@
+import itertools
+
+import numpy as np
+import pytest
+import torch
+from test_factories import write_training_song
+
+from ancora.data.chart.constants import DIFFICULTIES
+from ancora.data.tokenizer.constants import BEAT, BOS, EOS, FRETS_OFFSET, POS_OFFSET, SUBDIV
+from ancora.data.tokenizer.services import detokenize
+from ancora.model.schemas import ModelConfig
+from ancora.model.services import (
+    ChartModel,
+    audio_window,
+    chart_loss,
+    generate,
+    token_window,
+)
+
+TINY = {'d_model': 32, 'n_heads': 2, 'encoder_layers': 1, 'decoder_layers': 1, 'ff_dim': 64}
+
+
+def _song(tmp_path):
+    beats = write_training_song(tmp_path, 's')
+    song_dir = tmp_path / 'tokens' / 's'
+    tokens = np.load(song_dir / 'tokens.npz')
+    mel = np.load(song_dir / 'mel_beat48.npy')
+    codes = np.load(song_dir / 'audio_codes.npy')
+    return beats, tokens['medium_chart_tokens'], tokens['medium_chart_sustain'], mel, codes
+
+
+def test_token_window_cuts_at_beats(tmp_path):
+    _, tokens, sustain, _, _ = _song(tmp_path)
+    seq, sus = token_window(tokens, sustain, 2, 4)
+    assert seq[0] == BOS and seq[-1] == EOS and (seq == BEAT).sum() == 4
+    assert detokenize(seq, sus) == [(b, f, 0.5) for b, f in [(0, 4), (1, 1), (2, 2), (3, 4)]]
+    tail, _ = token_window(tokens, sustain, 10, 4)
+    assert (tail == BEAT).sum() == 2 and tail[-1] == EOS
+
+
+def test_audio_windows(tmp_path):
+    beats, _, _, mel, codes = _song(tmp_path)
+    window, mask = audio_window(mel, 'mel', beats, 8, 4)
+    assert window.shape == (4 * SUBDIV, 80)
+    assert not mask[: 3 * SUBDIV + 1].any() and mask[3 * SUBDIV + 1 :].all()
+    window, mask = audio_window(codes, 'encodec', beats, 2, 4)
+    assert window.shape == (150, 8) and not mask.any()
+    assert torch.equal(window[0], torch.as_tensor(codes[:, 150].astype(np.int64)))
+
+
+@pytest.mark.parametrize('features', ['mel', 'encodec'])
+def test_generate_follows_the_grammar(tmp_path, features):
+    beats, _, _, mel, codes = _song(tmp_path)
+    torch.manual_seed(0)
+    model = ChartModel(ModelConfig(features=features, window_beats=4, **TINY)).eval()
+    feats = mel if features == 'mel' else codes
+    windows = [audio_window(feats, features, beats, s, 4) for s in (0, 4)]
+    audio = torch.nn.utils.rnn.pad_sequence([w[0] for w in windows], batch_first=True)
+    mask = torch.nn.utils.rnn.pad_sequence(
+        [w[1] for w in windows], batch_first=True, padding_value=True
+    )
+    tokens, sustain = generate(model, audio, mask, torch.tensor([1, 3]), torch.tensor([4, 3]))
+    for row, sus, n_beats in zip(tokens.tolist(), sustain.tolist(), (4, 3), strict=True):
+        row = row[: row.index(EOS) + 1]
+        assert row[0] == BOS and row.count(BEAT) == n_beats and row[1] == BEAT
+        last_pos = -1
+        for prev, tok in itertools.pairwise(row):
+            is_pos = POS_OFFSET <= tok < FRETS_OFFSET
+            assert (tok >= FRETS_OFFSET) == (POS_OFFSET <= prev < FRETS_OFFSET)
+            if tok == BEAT:
+                last_pos = -1
+            elif is_pos:
+                assert tok - POS_OFFSET > last_pos
+                last_pos = tok - POS_OFFSET
+        assert all(s >= 0 for t, s in zip(row, sus, strict=False) if t >= FRETS_OFFSET)
+
+
+def test_model_memorizes_one_window(tmp_path):
+    beats, tokens, sustain, mel, _ = _song(tmp_path)
+    torch.manual_seed(0)
+    model = ChartModel(ModelConfig(window_beats=4, dropout=0.0, **TINY))
+    audio, mask = (x[None] for x in audio_window(mel, 'mel', beats, 0, 4))
+    seq, sus = (torch.as_tensor(x)[None] for x in token_window(tokens, sustain, 0, 4))
+    difficulty = torch.tensor([DIFFICULTIES.index('medium')])
+    optimizer = torch.optim.Adam(model.parameters(), lr=3e-3)
+    for _ in range(300):
+        token_loss, sustain_loss = chart_loss(
+            *model(audio, mask, seq[:, :-1], difficulty), seq[:, 1:], sus[:, :-1]
+        )
+        optimizer.zero_grad()
+        (token_loss + sustain_loss).backward()
+        optimizer.step()
+    model.eval()
+    out, out_sus = generate(model, audio, mask, difficulty, torch.tensor([4]))
+    assert detokenize(out[0].numpy(), out_sus[0].numpy()) == detokenize(seq[0], sus[0])

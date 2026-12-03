@@ -16,8 +16,10 @@ from ancora.charter.constants import (
 )
 from ancora.charter.schemas import Charter, ChartNotes
 from ancora.data.audio.constants import SR
+from ancora.data.audio.services import ENCODERS
 from ancora.data.tokenizer.constants import SUSTAIN_CLASSES
-from ancora.data.tokenizer.services import times_from_beat_positions
+from ancora.data.tokenizer.services import subdivision_times, times_from_beat_positions
+from ancora.model.services import chart_song, load_model
 
 
 class OnsetCharter:
@@ -79,8 +81,25 @@ class OnsetCharter:
         ]
 
 
-CHARTERS: dict[str, Callable[[], Charter]] = {OnsetCharter.name: OnsetCharter}
+class ModelCharter:
+    name = 'model'
+
+    def __init__(self, checkpoint, device=''):
+        self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+        self.model = load_model(checkpoint, self.device)
+        self.encoder = ENCODERS[self.model.config.features](self.device)
+
+    def chart(self, waveform, beat_times_s, difficulty) -> ChartNotes:
+        beats = np.asarray(beat_times_s, dtype=np.float64)
+        features = self.encoder.encode(waveform, subdivision_times(beats))
+        return chart_song(self.model, features, beats, difficulty, self.device)
 
 
-def build_charter(name) -> Charter:
-    return CHARTERS[name]()
+CHARTERS: dict[str, Callable[..., Charter]] = {
+    OnsetCharter.name: OnsetCharter,
+    ModelCharter.name: ModelCharter,
+}
+
+
+def build_charter(name, **kwargs) -> Charter:
+    return CHARTERS[name](**kwargs)
