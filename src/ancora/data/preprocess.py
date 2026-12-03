@@ -162,7 +162,7 @@ def _readable(row):
     return row['error_msg'] == '' and row['difficulties'] != ''
 
 
-def _sustain_cutoff_beats(chart):
+def sustain_cutoff_beats(chart):
     raw = chart.ini.get('sustain_cutoff_threshold', '')
     try:
         ticks = float(raw)
@@ -213,7 +213,7 @@ def process_folder(folder, source_dir, song_id, out_dir, encoders, guitar_stem):
 
         song_dir = Path(out_dir) / 'tokens' / song_id
         beats_chart = chart.beat_times()
-        cutoff = _sustain_cutoff_beats(chart)
+        cutoff = sustain_cutoff_beats(chart)
         raw, tok = {}, {}
         raw['beats_chart'] = beats_chart
         raw['downbeats_chart_idx'] = chart.downbeat_indices(len(beats_chart))
