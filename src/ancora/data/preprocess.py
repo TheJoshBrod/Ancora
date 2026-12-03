@@ -1,14 +1,23 @@
 import hashlib
 import logging
+import multiprocessing
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from ancora.data.audio.constants import AUDIO_EXTS, SR
-from ancora.data.audio.services import build_encoders, load_song_audio, save_features
+from ancora.data.audio.constants import AUDIO_EXTS, MAX_AUDIO_S, SR
+from ancora.data.audio.services import (
+    audio_duration_s,
+    build_encoders,
+    find_audio_stems,
+    load_song_audio,
+    save_features,
+)
 from ancora.data.chart.constants import DIFF_ABBR, DIFFICULTIES
 from ancora.data.chart.services import load_chart, parse_ini
 from ancora.data.sng import extract_sng
@@ -210,6 +219,14 @@ def process_folder(folder, source_dir, song_id, out_dir, encoders, guitar_stem):
         if not present:
             row.update(status='skipped', error_msg='No lead guitar notes')
             return row
+        duration_s = audio_duration_s(find_audio_stems(str(folder)))
+        if duration_s > MAX_AUDIO_S:
+            row.update(
+                status='skipped',
+                duration_s=duration_s,
+                error_msg=f'Audio is {duration_s / 60:.0f} min (limit {MAX_AUDIO_S // 60})',
+            )
+            return row
 
         song_dir = Path(out_dir) / 'tokens' / song_id
         beats_chart = chart.beat_times()
@@ -300,6 +317,7 @@ def run(
     guitar_stem=False,
     primary_only=False,
     reprocess=False,
+    workers=1,
 ):
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -321,29 +339,57 @@ def run(
     manifest_path = out_dir / 'manifest.csv'
     manifest = load_manifest(manifest_path)
     done_ids = set() if reprocess else set(manifest[manifest['status'] == 'done']['song_id'])
-    encoders = build_encoders(features)
 
     todo = catalog[catalog['duplicate_of'] == ''] if primary_only else catalog
-    processed = 0
-    for song_id, duplicate_of in zip(todo['song_id'], todo['duplicate_of'], strict=True):
-        if limit is not None and processed >= limit:
-            break
-        if song_id in done_ids:
-            continue
-        folder, source_dir = locations[song_id]
-        logger.info("Processing %s...", folder.name)
-        row = process_folder(folder, source_dir, song_id, out_dir, encoders, guitar_stem)
-        row['duplicate_of'] = duplicate_of
+    jobs = [
+        (song_id, *locations[song_id], duplicate_of)
+        for song_id, duplicate_of in zip(todo['song_id'], todo['duplicate_of'], strict=True)
+        if song_id not in done_ids
+    ][:limit]
+    logger.info("Processing %d songs with %d worker(s)", len(jobs), workers)
+
+    for i, (row, folder) in enumerate(
+        _process_jobs(jobs, out_dir, tuple(features), guitar_stem, workers), 1
+    ):
         logger.info(
-            "  -> %s: %s notes [%s]%s",
+            "[%d/%d] %s -> %s: %s notes [%s]%s",
+            i,
+            len(jobs),
+            folder.name,
             row['status'],
             row['n_notes_total'],
             row['difficulties'],
             f" ({row['error_msg']})" if row['error_msg'] else '',
         )
-        manifest = manifest.loc[manifest['song_id'] != song_id]
+        manifest = manifest.loc[manifest['song_id'] != row['song_id']]
         manifest = pd.concat([manifest, pd.DataFrame([row])], ignore_index=True)
         manifest.to_csv(manifest_path, index=False)
-        processed += 1
 
-    logger.info("Done. Processed %d songs. Manifest: %s", processed, manifest_path)
+    logger.info("Done. Processed %d songs. Manifest: %s", len(jobs), manifest_path)
+
+
+@cache
+def _worker_encoders(features):
+    return build_encoders(features)
+
+
+def _process_job(job, out_dir, features, guitar_stem):
+    song_id, folder, source_dir, duplicate_of = job
+    row = process_folder(
+        folder, source_dir, song_id, out_dir, _worker_encoders(features), guitar_stem
+    )
+    row['duplicate_of'] = duplicate_of
+    return row, folder
+
+
+def _process_jobs(jobs, out_dir, features, guitar_stem, workers):
+    if workers <= 1:
+        for job in jobs:
+            yield _process_job(job, out_dir, features, guitar_stem)
+        return
+    # CUDA cannot be used in forked children, so workers are spawned
+    context = multiprocessing.get_context('spawn')
+    with ProcessPoolExecutor(workers, mp_context=context) as pool:
+        futures = [pool.submit(_process_job, job, out_dir, features, guitar_stem) for job in jobs]
+        for future in as_completed(futures):
+            yield future.result()

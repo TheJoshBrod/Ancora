@@ -36,6 +36,12 @@ def main():
         help='Process only the primary chart of each song, not every copy',
     )
     parser.add_argument('--reprocess', action='store_true', help='Re-run songs already marked done')
+    parser.add_argument(
+        '--workers',
+        type=int,
+        default=1,
+        help='Songs processed in parallel; each worker loads its own encoders (~1.5 GB GPU)',
+    )
     args = parser.parse_args()
 
     if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.encoding.lower() != 'utf-8':
@@ -50,6 +56,7 @@ def main():
         guitar_stem=args.guitar_stem,
         primary_only=args.primary_only,
         reprocess=args.reprocess,
+        workers=args.workers,
     )
 
 
