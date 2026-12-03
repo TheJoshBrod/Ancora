@@ -34,6 +34,8 @@ best.pt         checkpoint with the lowest val loss
 
 ## Model
 
+![Ancora chart model architecture](model.svg)
+
 - **Encoder:** the audio for one window. Mel frames are grouped 4 at a time (12 per beat)
   and projected; EnCodec's 8 codebooks are embedded and summed per frame (75 per second).
 - **Decoder:** the window's tokens (`BOS BEAT [POS_k FRETS_m]* ... EOS`), with a difficulty
