@@ -1,74 +1,56 @@
-# SNGPKG layout after the 6-byte magic + uint32 version:
-#   [16 bytes]  XOR mask key (applied to file data only, not headers/metadata)
-#   [uint64]    byte offset to the file data section (from end of file index)
-#   [uint64]    metadata pair count
-#   [N * (uint32 key_len, key_bytes, uint32 val_len, val_bytes)]  metadata pairs
-#   [uint64]    file count
-#   [N * (uint32 name_len, name_bytes, uint64 data_len, uint64 data_offset)]  file index
-#   [raw bytes] file data, each byte XORed with xor_key[i % 16]
+# SNGPKG layout (https://github.com/mdsitton/SngFileFormat), little-endian:
+#   'SNGPKG', uint32 version, 16-byte XOR mask
+#   uint64 metadata byte length, uint64 pair count, N * (int32 len, key, int32 len, value)
+#   uint64 file index byte length, uint64 file count,
+#     N * (uint8 name len, name, uint64 size, uint64 absolute offset)
+#   uint64 file data byte length, then file data where
+#     byte i of each file = stored ^ mask[i % 16] ^ (i & 0xFF)
 
 import struct
 from pathlib import Path
 
+import numpy as np
+
 SNG_MAGIC = b'SNGPKG'
+XOR_MASK_LEN = 16
 
 
-def _read_uint32(f):
-    return struct.unpack('<I', f.read(4))[0]
+def _read(f, fmt):
+    return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
 
 
-def _read_uint64(f):
-    return struct.unpack('<Q', f.read(8))[0]
+def _read_string(f, len_fmt):
+    return f.read(_read(f, len_fmt)).decode('utf-8', errors='replace')
 
 
-def _read_string(f):
-    length = _read_uint32(f)
-    return f.read(length).decode('utf-8', errors='replace')
+def _unmask(data, mask):
+    i = np.arange(len(data))
+    key = np.frombuffer(mask, dtype=np.uint8)[i % XOR_MASK_LEN] ^ (i & 0xFF).astype(np.uint8)
+    return (np.frombuffer(data, dtype=np.uint8) ^ key).tobytes()
 
 
 def extract_sng(sng_path, dest_dir):
     dest_dir = Path(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-
     with Path(sng_path).open('rb') as f:
-        # --- Header ---
-        magic = f.read(6)
+        magic = f.read(len(SNG_MAGIC))
         if magic != SNG_MAGIC:
             raise ValueError(f'Not a valid .sng file (bad magic): {magic!r}')
-        _version = _read_uint32(f)  # uint32 version (currently 1)
-        xor_key = f.read(16)  # 16-byte rolling XOR mask
+        _read(f, '<I')
+        mask = f.read(XOR_MASK_LEN)
 
-        _file_data_offset = _read_uint64(f)  # offset to file data from end of index
-        meta_count = _read_uint64(f)
-
-        # --- Metadata ---
+        _read(f, '<Q')
         metadata = {}
-        for _ in range(meta_count):
-            key = _read_string(f)
-            val = _read_string(f)
-            metadata[key] = val
+        for _ in range(_read(f, '<Q')):
+            key = _read_string(f, '<i')
+            metadata[key] = _read_string(f, '<i')
 
-        # --- File index ---
-        file_count = _read_uint64(f)
-        file_index = []
-        for _ in range(file_count):
-            name = _read_string(f)
-            data_len = _read_uint64(f)
-            data_offset = _read_uint64(f)
-            file_index.append((name, data_len, data_offset))
+        _read(f, '<Q')
+        files = [
+            (_read_string(f, '<B'), _read(f, '<Q'), _read(f, '<Q')) for _ in range(_read(f, '<Q'))
+        ]
 
-        # File data starts right after the index
-        data_section_start = f.tell()
-
-        # --- Extract each file ---
-        for name, data_len, data_offset in file_index:
-            f.seek(data_section_start + data_offset)
-            masked = f.read(data_len)
-            # Unmask: rolling XOR with the 16-byte key
-            data = bytes(masked[i] ^ xor_key[i % 16] for i in range(len(masked)))
-
-            out_path = dest_dir / Path(name).name
-            with out_path.open('wb') as out:
-                out.write(data)
-
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for name, size, offset in files:
+            f.seek(offset)
+            (dest_dir / Path(name).name).write_bytes(_unmask(f.read(size), mask))
     return metadata
