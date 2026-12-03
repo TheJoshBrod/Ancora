@@ -33,8 +33,6 @@ def _score_at(row_lo, row, j):
 
 
 def match_onsets(ref_times, pred_times, tol=ONSET_TOLERANCE_S):
-    # Most pairs within tol, then least total error. With equal windows in 1-D, crossing matches
-    # can be uncrossed without losing a pair or adding error, so aligning sorted onsets is optimal.
     ref, pred = np.asarray(ref_times, dtype=np.float64), np.asarray(pred_times, dtype=np.float64)
     if not len(ref):
         return []
