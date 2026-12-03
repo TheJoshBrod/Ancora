@@ -1,0 +1,69 @@
+import argparse
+import logging
+import sys
+
+from ancora.charter.services import CHARTERS, build_charter
+from ancora.eval.harness import read_rows, run
+from ancora.eval.services import paired_compare
+
+COLUMNS = (
+    ('n_charts', 'charts', '{:d}'),
+    ('f1', 'F1', '{:.3f}'),
+    ('f1_pooled', 'F1 pool', '{:.3f}'),
+    ('f1_50ms', 'F1@50ms', '{:.3f}'),
+    ('precision', 'prec', '{:.3f}'),
+    ('recall', 'recall', '{:.3f}'),
+    ('lane_accuracy', 'lane', '{:.3f}'),
+    ('count_ratio', 'count', '{:.2f}'),
+    ('offset_s', 'offset', '{:+.3f}'),
+)
+COMPARE_METRICS = ('f1', 'lane_accuracy')
+
+
+def print_summary(summary):
+    print(f"{'':8}" + ''.join(f'{title:>9}' for _, title, _ in COLUMNS))
+    for group, stats in summary.items():
+        print(f'{group:8}' + ''.join(f'{fmt.format(stats[k]):>9}' for k, _, fmt in COLUMNS))
+
+
+def print_comparison(baseline_rows, rows):
+    print('\nvs baseline (per-song mean, paired sign-flip test):')
+    for metric in COMPARE_METRICS:
+        c = paired_compare(baseline_rows, rows, metric)
+        print(
+            f"{metric:14} delta {c['mean_delta']:+.3f}  p={c['p_value']:.3f}  "
+            f"better/worse/tie {c['better']}/{c['worse']}/{c['tie']} of {c['n_songs']} songs"
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Chart held-out songs with a charter and score them against their charts. '
+        'See docs/evaluation.md.'
+    )
+    parser.add_argument('--data', default='data', help='Preprocessed data folder')
+    parser.add_argument('--split', default='test', choices=['train', 'val', 'test'])
+    parser.add_argument('--charter', default='model', choices=list(CHARTERS))
+    parser.add_argument('--checkpoint', help='Model checkpoint (for --charter model)')
+    parser.add_argument('--device', default='', help='Model device (default: cuda if available)')
+    parser.add_argument('--out', required=True, help='Folder for rows.jsonl and summary.json')
+    parser.add_argument('--limit', type=int, default=None, help='Evaluate at most N songs')
+    parser.add_argument('--baseline', help="Another run's rows.jsonl to compare against")
+    args = parser.parse_args()
+
+    if args.charter == 'model' and not args.checkpoint:
+        parser.error('--charter model needs --checkpoint')
+    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
+    kwargs = (
+        {'checkpoint': args.checkpoint, 'device': args.device} if args.charter == 'model' else {}
+    )
+    rows, summary = run(
+        args.data, args.out, build_charter(args.charter, **kwargs), args.split, args.limit
+    )
+    print_summary(summary)
+    if args.baseline:
+        print_comparison(read_rows(args.baseline), rows)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,69 @@
+import json
+import logging
+from pathlib import Path
+
+from ancora.data.audio.services import load_song_audio
+from ancora.data.chart.services import load_chart
+from ancora.data.preprocess import load_manifest
+from ancora.data.tokenizer.services import times_from_beat_positions
+from ancora.eval.services import evaluate, summarize
+
+logger = logging.getLogger(__name__)
+
+
+def song_folder(data_dir, row):
+    folder = Path(row['source_dir']) / row['source_folder']
+    return folder if folder.is_dir() else Path(data_dir) / 'extracted' / row['source_folder']
+
+
+def load_songs(data_dir, split, limit=None):
+    data_dir = Path(data_dir)
+    song_ids = json.loads((data_dir / 'dataset_split.json').read_text())[split][:limit]
+    manifest = load_manifest(data_dir / 'manifest.csv').set_index('song_id')
+    songs = []
+    for song_id in song_ids:
+        folder = song_folder(data_dir, manifest.loc[song_id])
+        chart = load_chart(str(folder)) if folder.is_dir() else None
+        if chart is None or not chart.difficulties_present():
+            logger.warning("Skipping %s: no chart in %s", song_id, folder)
+            continue
+        songs.append((song_id, chart, folder))
+    return songs
+
+
+def charter_predict(charter, folders):
+    loaded = {}
+
+    def predict(song_id, difficulty, beats):
+        if song_id not in loaded:
+            loaded.clear()
+            loaded[song_id] = load_song_audio(str(folders[song_id]))[0]
+        if loaded[song_id] is None:
+            logger.warning("No audio for %s", song_id)
+            return []
+        notes = charter.chart(loaded[song_id], beats, difficulty)
+        on = times_from_beat_positions([n[0] for n in notes], beats)
+        off = times_from_beat_positions([n[0] + n[2] for n in notes], beats)
+        return [(float(t), int(n[1]), float(o - t)) for t, o, n in zip(on, off, notes, strict=True)]
+
+    return predict
+
+
+def read_rows(path):
+    with Path(path).open() as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def run(data_dir, out_dir, charter, split='test', limit=None):
+    songs = load_songs(data_dir, split, limit)
+    logger.info("Charting %d %s songs with %s", len(songs), split, charter.name)
+    predict = charter_predict(charter, {song_id: folder for song_id, _, folder in songs})
+    rows = evaluate([(song_id, chart, chart.beat_times()) for song_id, chart, _ in songs], predict)
+    summary = summarize(rows)
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / 'rows.jsonl').open('w') as f:
+        f.writelines(json.dumps(r, default=float) + '\n' for r in rows)
+    (out_dir / 'summary.json').write_text(json.dumps(summary, indent=2, default=float))
+    return rows, summary
