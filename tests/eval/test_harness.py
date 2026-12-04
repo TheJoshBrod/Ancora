@@ -1,4 +1,5 @@
 import json
+import logging
 
 import pandas as pd
 import pytest
@@ -54,6 +55,22 @@ def test_songs_without_a_chart_are_skipped(tmp_path):
     (folder / 'notes.chart').unlink()
     rows, summary = run(data, tmp_path / 'out', build_charter('onset'))
     assert rows == [] and summary['all']['n_charts'] == 0
+
+
+def test_songs_without_audio_are_skipped(tmp_path):
+    data, folder = _data(tmp_path)
+    for f in folder.iterdir():
+        if f.name != 'notes.chart':
+            f.unlink()
+    rows, summary = run(data, tmp_path / 'out', build_charter('onset'))
+    assert rows == [] and summary['all']['n_charts'] == 0
+
+
+def test_progress_is_logged(tmp_path, caplog):
+    data, folder = _data(tmp_path)
+    with caplog.at_level(logging.INFO, logger='ancora.eval.harness'):
+        run(data, tmp_path / 'out', CopyCharter(folder))
+    assert 'Charting song 1/1' in caplog.text
 
 
 @pytest.mark.parametrize('limit', [0, 1])
