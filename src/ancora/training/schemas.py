@@ -12,6 +12,10 @@ class TrainConfig:
     grad_clip: float = 1.0
     sustain_weight: float = 1.0
     lane_shift_p: float = 0.3
+    spec_augment: bool = False
+    eval_every: int = 0
+    patience: int = 3
+    val_f1_songs: int = 50
     num_workers: int = 2
     seed: int = 0
     device: str = ''

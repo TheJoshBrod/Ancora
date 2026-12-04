@@ -19,11 +19,34 @@ def main():
     parser.add_argument('--window-beats', type=int, default=model_defaults.window_beats)
     parser.add_argument('--d-model', type=int, default=model_defaults.d_model)
     parser.add_argument('--layers', type=int, default=model_defaults.encoder_layers)
+    parser.add_argument('--dropout', type=float, default=model_defaults.dropout)
     parser.add_argument('--epochs', type=int, default=train_defaults.epochs)
     parser.add_argument('--batch-size', type=int, default=train_defaults.batch_size)
     parser.add_argument('--lr', type=float, default=train_defaults.lr)
+    parser.add_argument('--weight-decay', type=float, default=train_defaults.weight_decay)
     parser.add_argument('--grad-accum', type=int, default=train_defaults.grad_accum)
     parser.add_argument('--lane-shift-p', type=float, default=train_defaults.lane_shift_p)
+    parser.add_argument(
+        '--spec-augment', action='store_true', help='Mask and rescale mel windows while training'
+    )
+    parser.add_argument(
+        '--eval-every',
+        type=int,
+        default=train_defaults.eval_every,
+        help='Validate every N optimizer steps (default: 0, once per epoch)',
+    )
+    parser.add_argument(
+        '--patience',
+        type=int,
+        default=train_defaults.patience,
+        help='Stop after this many checks without improvement (0: never)',
+    )
+    parser.add_argument(
+        '--val-f1-songs',
+        type=int,
+        default=train_defaults.val_f1_songs,
+        help='Val songs charted at each check to score F1 (0: select by val loss)',
+    )
     parser.add_argument('--workers', type=int, default=train_defaults.num_workers)
     parser.add_argument('--seed', type=int, default=train_defaults.seed)
     parser.add_argument('--device', default='', help='cuda or cpu (default: cuda if available)')
@@ -37,13 +60,19 @@ def main():
         encoder_layers=args.layers,
         decoder_layers=args.layers,
         ff_dim=4 * args.d_model,
+        dropout=args.dropout,
     )
     train_config = TrainConfig(
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,
+        weight_decay=args.weight_decay,
         grad_accum=args.grad_accum,
         lane_shift_p=args.lane_shift_p,
+        spec_augment=args.spec_augment,
+        eval_every=args.eval_every,
+        patience=args.patience,
+        val_f1_songs=args.val_f1_songs,
         num_workers=args.workers,
         seed=args.seed,
         device=args.device,

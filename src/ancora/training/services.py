@@ -10,21 +10,60 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
 from ancora.data.chart.constants import DIFFICULTIES
-from ancora.data.tokenizer.constants import BEAT, PAD
-from ancora.data.tokenizer.services import lane_shift
+from ancora.data.tokenizer.constants import BEAT, PAD, SUBDIV
+from ancora.data.tokenizer.services import detokenize, lane_shift, times_from_beat_positions
+from ancora.eval.services import score_chart
 from ancora.model.constants import FEATURE_FILES
 from ancora.model.schemas import ModelConfig
-from ancora.model.services import ChartModel, audio_window, chart_loss, save_model, token_window
-from ancora.training.constants import MAX_FRET
+from ancora.model.services import (
+    ChartModel,
+    audio_window,
+    chart_loss,
+    chart_song,
+    save_model,
+    token_window,
+)
+from ancora.training.constants import (
+    MAX_FRET,
+    SPEC_FREQ_MASK_BINS,
+    SPEC_FREQ_MASKS,
+    SPEC_MAX_GAIN_DB,
+    SPEC_TIME_MASK_BEATS,
+    SPEC_TIME_MASKS,
+)
 from ancora.training.schemas import TrainConfig
 
 logger = logging.getLogger(__name__)
 
 
+def _uniform_int(high):
+    return int(torch.randint(max(1, high), ()))
+
+
+def spec_augment(mel, n_valid):
+    mel = mel.clone()
+    gain_db = (2 * float(torch.rand(())) - 1) * SPEC_MAX_GAIN_DB
+    mel[:n_valid] += gain_db * math.log(10) / 10
+    fill = float(mel[:n_valid].mean()) if n_valid else 0.0
+    max_width = int(SPEC_TIME_MASK_BEATS * SUBDIV)
+    for _ in range(SPEC_TIME_MASKS):
+        width = _uniform_int(max_width + 1)
+        start = _uniform_int(n_valid - width + 1)
+        mel[start : start + width] = fill
+    for _ in range(SPEC_FREQ_MASKS):
+        width = _uniform_int(SPEC_FREQ_MASK_BINS + 1)
+        start = _uniform_int(mel.shape[1] - width + 1)
+        mel[:n_valid, start : start + width] = fill
+    return mel
+
+
 class WindowDataset(Dataset):
-    def __init__(self, data_dir, song_ids, features, window_beats, train, lane_shift_p=0.0):
+    def __init__(
+        self, data_dir, song_ids, features, window_beats, train, lane_shift_p=0.0, augment=False
+    ):
         self.features, self.window, self.train = features, window_beats, train
         self.lane_shift_p = lane_shift_p
+        self.augment = augment and train and features == 'mel'
         self.audio, self.charts, self.items = {}, {}, []
         for song_id in song_ids:
             song_dir = Path(data_dir) / 'tokens' / song_id
@@ -59,6 +98,8 @@ class WindowDataset(Dataset):
             seq = seq if shifted is None else shifted
         features, beats = self.audio[song_id]
         audio, mask = audio_window(features, self.features, beats, start, n_beats)
+        if self.augment:
+            audio = spec_augment(audio, int((~mask).sum()))
         return {
             'audio': audio,
             'audio_mask': mask,
@@ -110,6 +151,42 @@ def validation_loss(model, loader, device, sustain_weight):
     return float(np.mean([float(t + sustain_weight * s) for t, s in totals]))
 
 
+def _in_seconds(notes, beats):
+    on = times_from_beat_positions([n[0] for n in notes], beats)
+    off = times_from_beat_positions([n[0] + n[2] for n in notes], beats)
+    return [(float(t), int(n[1]), float(o - t)) for t, o, n in zip(on, off, notes, strict=True)]
+
+
+def chart_quality(model, data_dir, song_ids, device):
+    model.eval()
+    rows = []
+    for song_id in song_ids:
+        song_dir = Path(data_dir) / 'tokens' / song_id
+        feature_path = song_dir / f'{FEATURE_FILES[model.config.features]}.npy'
+        if not feature_path.exists():
+            continue
+        features = np.load(feature_path, mmap_mode='r')
+        beats = np.load(song_dir / 'chart.npz')['beats_chart']
+        tokens = np.load(song_dir / 'tokens.npz')
+        for d in DIFFICULTIES:
+            if f'{d}_chart_tokens' not in tokens:
+                continue
+            ref_tokens = tokens[f'{d}_chart_tokens']
+            song_beats = beats[: min(int((ref_tokens == BEAT).sum()), len(beats))]
+            ref = detokenize(ref_tokens, tokens[f'{d}_chart_sustain'])
+            pred = chart_song(model, features, song_beats, d, device)
+            rows.append(
+                score_chart(_in_seconds(ref, song_beats), _in_seconds(pred, song_beats), offset=0.0)
+            )
+    model.train()
+    if not rows:
+        return {}
+    return {
+        'val_f1': float(np.mean([r['f1'] for r in rows])),
+        'val_lane_accuracy': float(np.mean([r['lane_accuracy'] for r in rows])),
+    }
+
+
 def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     torch.manual_seed(config.seed)
     data_dir, out_dir = Path(data_dir), Path(out_dir)
@@ -118,7 +195,13 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     split = json.loads((data_dir / 'dataset_split.json').read_text())
     window = model_config.window_beats
     train_set = WindowDataset(
-        data_dir, split['train'], model_config.features, window, True, config.lane_shift_p
+        data_dir,
+        split['train'],
+        model_config.features,
+        window,
+        True,
+        config.lane_shift_p,
+        config.spec_augment,
     )
     val_set = WindowDataset(data_dir, split['val'], model_config.features, window, False)
     loader_kw = {
@@ -142,41 +225,72 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
         json.dumps({'model': asdict(model_config), 'train': asdict(config)}, indent=2) + '\n'
     )
 
-    best = math.inf
-    for epoch in range(config.epochs):
-        token_sum, sustain_sum = 0.0, 0.0
+    n_f1 = min(config.val_f1_songs, len(split['val']))
+    rng = np.random.default_rng(config.seed)
+    f1_songs = sorted(rng.choice(split['val'], size=n_f1, replace=False)) if n_f1 else []
+
+    best, since_best, step = -math.inf, 0, 0
+    token_sum, sustain_sum, n_batches = 0.0, 0.0, 0
+
+    def check(epoch):
+        nonlocal best, since_best, token_sum, sustain_sum, n_batches
+        n = max(1, n_batches)
+        train_loss = (token_sum + config.sustain_weight * sustain_sum) / n
+        val_loss = validation_loss(model, val_loader, device, config.sustain_weight)
+        quality = chart_quality(model, data_dir, f1_songs, device)
+        metrics = {
+            'epoch': epoch,
+            'step': step,
+            'train_token_loss': token_sum / n,
+            'train_sustain_loss': sustain_sum / n,
+            'train_loss': train_loss,
+            'val_loss': val_loss,
+            **quality,
+            'lr': scheduler.get_last_lr()[0],
+        }
+        token_sum, sustain_sum, n_batches = 0.0, 0.0, 0
+        with (out_dir / 'metrics.jsonl').open('a') as f:
+            f.write(json.dumps(metrics) + '\n')
+        logger.info(
+            "epoch %d  step %d  train %.4f  val %s  f1 %s",
+            epoch,
+            step,
+            train_loss,
+            'n/a' if val_loss is None else f'{val_loss:.4f}',
+            f"{quality['val_f1']:.4f}" if quality else 'n/a',
+        )
+        save_model(model, out_dir / 'last.pt', **metrics)
+        loss = train_loss if val_loss is None else val_loss
+        score = quality['val_f1'] if quality else -loss
+        if score > best:
+            best, since_best = score, 0
+            save_model(model, out_dir / 'best.pt', **metrics)
+        else:
+            since_best += 1
+        return bool(config.patience) and since_best >= config.patience
+
+    stopped = False
+    for epoch in range(1, config.epochs + 1):
         for i, batch in enumerate(train_loader):
             token, sustain = batch_loss(model, batch, device)
             ((token + config.sustain_weight * sustain) / config.grad_accum).backward()
             token_sum += float(token.detach())
             sustain_sum += float(sustain.detach())
+            n_batches += 1
             if (i + 1) % config.grad_accum == 0 or i + 1 == len(train_loader):
                 nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
                 optimizer.step()
                 scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
-        n = max(1, len(train_loader))
-        train_loss = (token_sum + config.sustain_weight * sustain_sum) / n
-        val_loss = validation_loss(model, val_loader, device, config.sustain_weight)
-        metrics = {
-            'epoch': epoch + 1,
-            'train_token_loss': token_sum / n,
-            'train_sustain_loss': sustain_sum / n,
-            'train_loss': train_loss,
-            'val_loss': val_loss,
-            'lr': scheduler.get_last_lr()[0],
-        }
-        with (out_dir / 'metrics.jsonl').open('a') as f:
-            f.write(json.dumps(metrics) + '\n')
-        logger.info(
-            "epoch %d  train %.4f  val %s",
-            epoch + 1,
-            train_loss,
-            'n/a' if val_loss is None else f'{val_loss:.4f}',
-        )
-        save_model(model, out_dir / 'last.pt', epoch=epoch + 1, val_loss=val_loss)
-        score = train_loss if val_loss is None else val_loss
-        if score < best:
-            best = score
-            save_model(model, out_dir / 'best.pt', epoch=epoch + 1, val_loss=val_loss)
+                step += 1
+                if config.eval_every and step % config.eval_every == 0 and check(epoch):
+                    stopped = True
+                    break
+        if stopped or (not config.eval_every and check(epoch)):
+            stopped = True
+            break
+    if not stopped and config.eval_every and n_batches:
+        check(config.epochs)
+    if stopped:
+        logger.info("Stopped early: no improvement in %d checks", config.patience)
     return out_dir / 'best.pt'

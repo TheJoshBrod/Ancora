@@ -15,11 +15,22 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
 - `--window-beats` (default 32): beats per training example. Long songs are charted
   window by window.
 - `--d-model`, `--layers`: model size (default 256 and 4 encoder + 4 decoder layers, about
-  9.5M parameters).
+  7.5M parameters with mel and 9.5M with EnCodec).
+- `--dropout` (default 0.1), `--weight-decay` (default 0.01): regularization.
+- `--spec-augment`: while training, mask up to 2 spans of 1 beat and 2 bands of 8 mel bins
+  in each window, and change its gain by up to ±6 dB. Mel only.
+- `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
+- `--patience` (default 3): stop after this many validation checks without improvement.
+  0 never stops early.
+- `--val-f1-songs` (default 50): at each check, chart this many val songs from their saved
+  features and score them against their tokenized charts. `best.pt` is chosen by this F1;
+  with 0 it is chosen by val loss.
 - `--epochs`, `--batch-size`, `--lr`, `--grad-accum`, `--lane-shift-p`, `--workers`,
   `--seed`, `--device`.
 
-Training uses the `train` and `val` song lists in `dataset_split.json`.
+Training uses the `train` and `val` song lists in `dataset_split.json`. The optimizer is
+AdamW with linear warmup and cosine decay over `--epochs`, so with early stopping, set
+`--epochs` near the expected stopping point or the learning rate barely decays.
 
 ## Outputs
 
@@ -27,9 +38,10 @@ Under `--out`:
 
 ```
 config.json     model and training settings
-metrics.jsonl   one line per epoch: train token/sustain loss, val loss, learning rate
-last.pt         checkpoint after the latest epoch
-best.pt         checkpoint with the lowest val loss
+metrics.jsonl   one line per check: epoch, step, train token/sustain loss, val loss,
+                val F1 and lane accuracy, learning rate
+last.pt         checkpoint at the latest check
+best.pt         checkpoint with the best val F1 (or lowest val loss)
 ```
 
 ## Model
