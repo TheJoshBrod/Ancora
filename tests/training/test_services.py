@@ -9,7 +9,7 @@ from ancora.data.tokenizer.constants import FRETS_OFFSET
 from ancora.model.schemas import ModelConfig
 from ancora.model.services import load_model
 from ancora.training.schemas import TrainConfig
-from ancora.training.services import WindowDataset, collate, train
+from ancora.training.services import WindowDataset, collate, spec_augment, train
 
 TINY = {'d_model': 32, 'n_heads': 2, 'encoder_layers': 1, 'decoder_layers': 1, 'ff_dim': 64}
 
@@ -38,6 +38,30 @@ def test_lane_shift_moves_the_whole_window(tmp_path):
     assert {1} in shifted and {4} in shifted
 
 
+def test_spec_augment_stays_inside_the_audio():
+    torch.manual_seed(0)
+    mel = torch.randn(96, 80)
+    original = mel.clone()
+    out = spec_augment(mel, 60)
+    assert torch.equal(mel, original)
+    assert out.shape == mel.shape and not torch.equal(out[:60], mel[:60])
+    assert torch.equal(out[60:], mel[60:])
+
+
+def test_spec_augment_only_changes_mel_training_windows(tmp_path):
+    write_training_song(tmp_path, 's')
+    plain = WindowDataset(tmp_path, ['s'], 'mel', 4, train=False)
+    val = WindowDataset(tmp_path, ['s'], 'mel', 4, train=False, augment=True)
+    codes = WindowDataset(tmp_path, ['s'], 'encodec', 4, train=True, augment=True)
+    mel = WindowDataset(tmp_path, ['s'], 'mel', 4, train=True, augment=True)
+    assert torch.equal(val[0]['audio'], plain[0]['audio'])
+    assert not codes.augment and mel.augment
+
+
+def _metrics(out):
+    return [json.loads(line) for line in (out / 'metrics.jsonl').read_text().splitlines()]
+
+
 @pytest.mark.parametrize('features', ['mel', 'encodec'])
 def test_train_writes_checkpoints_and_metrics(tmp_path, features):
     write_training_data(tmp_path / 'data')
@@ -48,8 +72,32 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
         ModelConfig(features=features, window_beats=4, **TINY),
         TrainConfig(epochs=2, batch_size=4, warmup_steps=2, num_workers=0, device='cpu'),
     )
-    lines = [json.loads(line) for line in (out / 'metrics.jsonl').read_text().splitlines()]
+    lines = _metrics(out)
     assert [m['epoch'] for m in lines] == [1, 2]
     assert all(math.isfinite(m['train_loss']) and math.isfinite(m['val_loss']) for m in lines)
+    assert all(0.0 <= m['val_f1'] <= 1.0 for m in lines)
     assert (out / 'last.pt').exists() and best == out / 'best.pt'
     assert load_model(best).config.features == features
+
+
+def test_training_stops_when_checks_stop_improving(tmp_path):
+    write_training_data(tmp_path / 'data')
+    out = tmp_path / 'run'
+    train(
+        tmp_path / 'data',
+        out,
+        ModelConfig(window_beats=4, **TINY),
+        TrainConfig(
+            epochs=5,
+            batch_size=4,
+            lr=0.0,
+            eval_every=1,
+            patience=1,
+            val_f1_songs=0,
+            spec_augment=True,
+            num_workers=0,
+            device='cpu',
+        ),
+    )
+    assert [m['step'] for m in _metrics(out)] == [1, 2]
+    assert (out / 'best.pt').exists()

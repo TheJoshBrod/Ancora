@@ -1,1 +1,7 @@
 MAX_FRET = {'easy': 2, 'medium': 3, 'hard': 4, 'expert': 4}
+
+SPEC_TIME_MASKS = 2
+SPEC_TIME_MASK_BEATS = 1.0
+SPEC_FREQ_MASKS = 2
+SPEC_FREQ_MASK_BINS = 8
+SPEC_MAX_GAIN_DB = 6.0
