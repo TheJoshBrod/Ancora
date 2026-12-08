@@ -9,7 +9,13 @@ from ancora.data.tokenizer.constants import FRETS_OFFSET
 from ancora.model.schemas import ModelConfig
 from ancora.model.services import load_model
 from ancora.training.schemas import TrainConfig
-from ancora.training.services import WindowDataset, collate, spec_augment, train
+from ancora.training.services import (
+    WindowDataset,
+    collate,
+    drop_fret_context,
+    spec_augment,
+    train,
+)
 
 TINY = {'d_model': 32, 'n_heads': 2, 'encoder_layers': 1, 'decoder_layers': 1, 'ff_dim': 64}
 
@@ -36,6 +42,21 @@ def test_lane_shift_moves_the_whole_window(tmp_path):
     shifted = [_frets(data[i]['tokens'].numpy()) for i in range(len(data))]
     assert all(f in (set(), {1}, {4}) for f in shifted)
     assert {1} in shifted and {4} in shifted
+
+
+def test_fret_dropout_swaps_frets_within_each_window():
+    torch.manual_seed(0)
+    row_a = [1, 3, 4, FRETS_OFFSET, 5, FRETS_OFFSET + 1, 3, 6, FRETS_OFFSET + 3] * 20
+    row_b = [1, 3, 4, FRETS_OFFSET + 7, 3, 5, FRETS_OFFSET + 15] + [0] * (len(row_a) - 7)
+    no_frets = [1, 3, 3, 3] + [0] * (len(row_a) - 4)
+    tokens = torch.tensor([row_a, row_b, no_frets])
+    assert torch.equal(drop_fret_context(tokens, 0.0), tokens)
+    out = drop_fret_context(tokens, 1.0)
+    is_fret = tokens >= FRETS_OFFSET
+    assert torch.equal(out[~is_fret], tokens[~is_fret])
+    for row, new in zip(tokens, out, strict=True):
+        assert set(new[row >= FRETS_OFFSET].tolist()) <= set(row[row >= FRETS_OFFSET].tolist())
+    assert not torch.equal(out[0], tokens[0])
 
 
 def test_spec_augment_stays_inside_the_audio():
@@ -70,7 +91,9 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
         tmp_path / 'data',
         out,
         ModelConfig(features=features, window_beats=4, **TINY),
-        TrainConfig(epochs=2, batch_size=4, warmup_steps=2, num_workers=0, device='cpu'),
+        TrainConfig(
+            epochs=2, batch_size=4, warmup_steps=2, fret_dropout=0.5, num_workers=0, device='cpu'
+        ),
     )
     lines = _metrics(out)
     assert [m['epoch'] for m in lines] == [1, 2]

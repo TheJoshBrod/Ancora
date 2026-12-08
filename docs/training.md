@@ -19,6 +19,9 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
 - `--dropout` (default 0.1), `--weight-decay` (default 0.01): regularization.
 - `--spec-augment`: while training, mask up to 2 spans of 1 beat and 2 bands of 8 mel bins
   in each window, and change its gain by up to ±6 dB. Mel only.
+- `--fret-dropout` (default 0): while training, swap each earlier fret token the decoder sees
+  for a random fret from the same window with this chance. Targets are unchanged, so the
+  decoder has to take lanes from the audio instead of continuing the chart's pattern.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
 - `--patience` (default 3): stop after this many validation checks without improvement.
   0 never stops early.
