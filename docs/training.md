@@ -24,8 +24,8 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
   decoder has to take lanes from the audio instead of continuing the chart's pattern.
   0 turns it off.
 - `--beats` (default `chart`): train on the chart's own tempo map or on tracker beats
-  (`tracker`, which needs [tracker beats](preprocessing.md#tracker-beats)). Tracker beats
-  are what the model gets at inference.
+  (`tracker`, which needs [tracker beats](preprocessing.md#tracker-beats)). Keep `chart`;
+  see [Beat grid](#beat-grid).
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
 - `--patience` (default 3): stop after this many validation checks without improvement.
   0 never stops early.
@@ -81,8 +81,23 @@ notes = charter.chart(waveform, beat_times_s, 'medium')
 
 `notes` is `[(beat, frets, sustain_beats)]`, ready for the `.chart` exporter.
 
+## Beat grid
+
+Train on chart beats and chart on tracker beats. On the 461 test songs (frets at T=0.8):
+
+| trained on / charted on | F1 | note count |
+|---|---|---|
+| chart / chart | 0.686 | 2.17 |
+| chart / tracker | 0.661 | 2.14 |
+| tracker / tracker | 0.434 | 0.77 |
+
+The tracker grid itself loses no timing: reference charts re-tokenized on it score F1 0.997
+or better. But tracker beats jitter by ~10 ms, so notes land 1-3 positions off musical
+subdivisions (23% of Expert notes on a 16th position, against 89% on chart beats). The
+model's probability for one note is split across neighbouring positions, so it under-charts.
+Snapping tracker positions to the nearest musical subdivision might fix this; untried.
+
 ## Known limitations
 
-- Beats come from the chart's tempo map; there is no beat tracker yet.
 - Model selection uses validation loss, not F1 on generated charts.
 - Separate guitar-stem features (`*_guitar.npy`) are not used.

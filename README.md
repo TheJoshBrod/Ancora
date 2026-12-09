@@ -16,9 +16,10 @@ Ancora ships code (and possibly model weights), never songs. You train it on cha
 
 - **Beat-aligned tokens.** Notes are placed on a 1/48-beat grid (`BEAT`, `POS_k`,
   `FRETS_m` tokens), with sustain length predicted separately in beats.
-- **Trained on tracker beats.** Each chart is tokenized on both its own tempo map and
-  on the beats a tracker finds in the audio, so the model learns to cope with imperfect
-  beat grids, which is all it will have at inference time.
+- **Tracker beats at inference.** Each chart is tokenized on both its own tempo map and
+  on the beats a tracker finds in the audio. The model trains on the tempo map and charts
+  on tracker beats; training on tracker beats was tried and did worse (see
+  [docs/training.md](docs/training.md#beat-grid)).
 - **One model, all difficulties.** A small encoder-decoder Transformer, conditioned on the
   target difficulty.
 - **Audio features.** EnCodec codes or latents, or a log-mel spectrogram with one frame per
@@ -34,7 +35,7 @@ Ancora ships code (and possibly model weights), never songs. You train it on cha
    Beat This! (see [docs/preprocessing.md](docs/preprocessing.md#tracker-beats)).
 3. Evaluation harness. **Done.**
 4. Baseline: score an existing open-source charter on the held-out songs.
-5. Model and training. **Done** on chart beats; training on tracker beats in progress.
+5. Model and training. **Done.**
 6. Export to `.chart` + `song.ini` (**done**, `scripts/chart.py`) and playtest in Clone Hero.
 
 Later (v2): HOPO, tap and star-power placement as a second pass; section labels as input;
@@ -44,7 +45,7 @@ a real-vs-generated critic for best-of-N sampling; preference fine-tuning.
 
 Early-stage development. The model is trained on about 3,700 songs. On 461 held-out songs,
 given the charts' own beats, it reaches onset F1 0.69 (±100 ms), against 0.49 for a simple
-onset-detection charter; its fret choices follow the music only weakly (lane accuracy about
+onset-detection charter, and 0.66 on tracker beats with no tempo map; its fret choices follow the music only weakly (lane accuracy about
 0.2).
 
 ## Charting a song
