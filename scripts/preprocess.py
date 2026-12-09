@@ -37,6 +37,12 @@ def main():
     )
     parser.add_argument('--reprocess', action='store_true', help='Re-run songs already marked done')
     parser.add_argument(
+        '--workers',
+        type=int,
+        default=1,
+        help='Songs processed in parallel; each worker loads its own encoders (~1.5 GB GPU)',
+    )
+    parser.add_argument(
         '--track-beats',
         action='store_true',
         help='Also tokenize on Beat This! tracker beats and save beat-synced features for them',
@@ -55,6 +61,7 @@ def main():
         guitar_stem=args.guitar_stem,
         primary_only=args.primary_only,
         reprocess=args.reprocess,
+        workers=args.workers,
         track_beats=args.track_beats,
     )
 

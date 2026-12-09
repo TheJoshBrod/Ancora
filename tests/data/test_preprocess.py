@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from test_factories import write_audio, write_chart
 
 from ancora.data import preprocess as pp
@@ -128,6 +129,34 @@ def test_run_processes_every_copy(tmp_path):
     assert (manifest['duplicate_of'] != '').sum() == 1
     pp.run([str(tmp_path / 'src')], tmp_path / 'out2', features=['mel'], primary_only=True)
     assert len(pd.read_csv(tmp_path / 'out2' / 'manifest.csv')) == 1
+
+
+def test_parallel_workers_match_one_worker(tmp_path):
+    for name in ('Tester - Test Song (Me)', 'Tester - Test Song (Someone Else)'):
+        write_chart(tmp_path / 'src' / name)
+        write_audio(tmp_path / 'src' / name)
+    outputs = {}
+    for workers in (1, 2):
+        out = tmp_path / f'out{workers}'
+        pp.run([str(tmp_path / 'src')], out, features=['mel'], workers=workers)
+        manifest = pd.read_csv(out / 'manifest.csv', keep_default_na=False).sort_values('song_id')
+        tokens = {
+            p.relative_to(out).as_posix(): p.read_bytes() for p in (out / 'tokens').rglob('*.npy')
+        }
+        outputs[workers] = (manifest.drop(columns='source_dir').to_dict('records'), tokens)
+    assert outputs[1] == outputs[2]
+    assert len(outputs[1][1]) == 2
+
+
+def test_overlong_audio_is_skipped_before_decoding(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp, 'MAX_AUDIO_S', 2)
+    monkeypatch.setattr(pp, 'load_song_audio', lambda *a, **k: pytest.fail('decoded audio'))
+    write_chart(tmp_path / 'src' / 'song')
+    write_audio(tmp_path / 'src' / 'song', seconds=4.0)
+    pp.run([str(tmp_path / 'src')], tmp_path / 'out', features=['mel'])
+    row = pd.read_csv(tmp_path / 'out' / 'manifest.csv').iloc[0]
+    assert row['status'] == 'skipped' and 'Audio is' in row['error_msg']
+    assert not (tmp_path / 'out' / 'tokens' / 'song').exists()
 
 
 def test_run_writes_vocab_config(tmp_path):
