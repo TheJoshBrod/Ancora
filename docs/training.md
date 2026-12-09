@@ -42,7 +42,7 @@ Under `--out`:
 ```
 config.json     model and training settings
 metrics.jsonl   one line per check: epoch, step, train token/sustain loss, val loss,
-                val F1 and lane accuracy, learning rate
+                val F1, lane and contour accuracy, learning rate
 last.pt         checkpoint at the latest check
 best.pt         checkpoint with the best val F1 (or lowest val loss)
 ```
@@ -59,8 +59,11 @@ best.pt         checkpoint with the best val F1 (or lowest val loss)
   sustain class at each `FRETS` token.
 - **Augmentation:** with probability `--lane-shift-p`, a training window's frets move one
   lane up or down when every note stays in range (Easy within G-Y, Medium within G-B).
-- **Generation:** greedy, constrained to valid sequences: `FRETS` only after `POS`,
-  positions rising within a beat, and exactly the window's number of beats.
+- **Generation:** constrained to valid sequences: `FRETS` only after `POS`, positions rising
+  within a beat, and exactly the window's number of beats. Timing tokens are greedy. Frets
+  are greedy during training checks; the model charter samples them at temperature 0.8
+  from the most likely frets covering 90% of the probability, since greedy frets pile onto
+  one lane.
 
 ## Using a checkpoint
 

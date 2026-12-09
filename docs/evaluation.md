@@ -15,8 +15,11 @@ uv run scripts/evaluate.py --charter model --checkpoint outputs/run1/best.pt \
 - `--data` (default `data`): needs `manifest.csv` and `dataset_split.json`. Charts and audio
   are read from each song's source folder (or `data/extracted/` for `.sng` songs), so the
   song library must still be where preprocessing found it.
-- `--baseline`: another run's `rows.jsonl`. Prints a paired per-song comparison of F1 and
-  lane accuracy with a sign-flip permutation p-value.
+- `--baseline`: another run's `rows.jsonl`. Prints a paired per-song comparison of F1, lane
+  and contour accuracy with a sign-flip permutation p-value.
+- `--fret-temperature` (default 0.8): how the model picks frets. Timing is always the most
+  likely choice; frets are sampled at this temperature from the most likely ones covering
+  90% of the probability. 0 always picks the most likely fret.
 - `--limit`, `--device`.
 
 Beats come from each chart's tempo map, for both the charter and the scoring.
@@ -39,5 +42,6 @@ The printed table:
 | F1@50ms | same as F1 with a ±50 ms window |
 | prec, recall | onset precision and recall |
 | lane | exact fret match on matched notes |
+| contour | whether each step between matched notes goes up, down or stays on the same lowest lane, as in the chart |
 | count | predicted notes / reference notes |
 | offset | mean per-song time offset found by the search (±200 ms) |

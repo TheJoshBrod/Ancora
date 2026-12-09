@@ -195,6 +195,7 @@ def chart_quality(model, data_dir, song_ids, device):
     return {
         'val_f1': float(np.mean([r['f1'] for r in rows])),
         'val_lane_accuracy': float(np.mean([r['lane_accuracy'] for r in rows])),
+        'val_contour_accuracy': float(np.mean([r['contour_accuracy'] for r in rows])),
     }
 
 

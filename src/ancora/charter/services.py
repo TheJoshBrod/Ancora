@@ -5,6 +5,7 @@ import torch
 import torchaudio
 
 from ancora.charter.constants import (
+    FRET_TEMPERATURE,
     HOP_S,
     LANE_CONTEXT_NOTES,
     MIN_STRENGTH_RATIO,
@@ -84,15 +85,18 @@ class OnsetCharter:
 class ModelCharter:
     name = 'model'
 
-    def __init__(self, checkpoint, device=''):
+    def __init__(self, checkpoint, device='', fret_temperature=FRET_TEMPERATURE):
         self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
         self.model = load_model(checkpoint, self.device)
         self.encoder = ENCODERS[self.model.config.features](self.device)
+        self.fret_temperature = fret_temperature
 
     def chart(self, waveform, beat_times_s, difficulty) -> ChartNotes:
         beats = np.asarray(beat_times_s, dtype=np.float64)
         features = self.encoder.encode(waveform, subdivision_times(beats))
-        return chart_song(self.model, features, beats, difficulty, self.device)
+        return chart_song(
+            self.model, features, beats, difficulty, self.device, self.fret_temperature
+        )
 
 
 CHARTERS: dict[str, Callable[..., Charter]] = {

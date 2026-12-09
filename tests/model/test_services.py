@@ -14,6 +14,7 @@ from ancora.model.services import (
     audio_window,
     chart_loss,
     generate,
+    sample_top_p,
     token_window,
 )
 
@@ -48,8 +49,18 @@ def test_audio_windows(tmp_path):
     assert torch.equal(window[0], torch.as_tensor(codes[:, 150].astype(np.int64)))
 
 
-@pytest.mark.parametrize('features', ['mel', 'encodec'])
-def test_generate_follows_the_grammar(tmp_path, features):
+def test_sample_top_p_keeps_only_the_nucleus():
+    torch.manual_seed(0)
+    logits = torch.log(torch.tensor([[0.05, 0.92, 0.03], [0.5, 0.3, 0.2]]))
+    draws = torch.stack([sample_top_p(logits, 0.9) for _ in range(500)])
+    assert (draws[:, 0] == 1).all()
+    assert set(draws[:, 1].tolist()) == {0, 1, 2}
+
+
+@pytest.mark.parametrize(
+    ('features', 'fret_temperature'), [('mel', 0.0), ('encodec', 0.0), ('mel', 1.0)]
+)
+def test_generate_follows_the_grammar(tmp_path, features, fret_temperature):
     beats, _, _, mel, codes = _song(tmp_path)
     torch.manual_seed(0)
     model = ChartModel(ModelConfig(features=features, window_beats=4, **TINY)).eval()
@@ -59,7 +70,9 @@ def test_generate_follows_the_grammar(tmp_path, features):
     mask = torch.nn.utils.rnn.pad_sequence(
         [w[1] for w in windows], batch_first=True, padding_value=True
     )
-    tokens, sustain = generate(model, audio, mask, torch.tensor([1, 3]), torch.tensor([4, 3]))
+    tokens, sustain = generate(
+        model, audio, mask, torch.tensor([1, 3]), torch.tensor([4, 3]), fret_temperature
+    )
     for row, sus, n_beats in zip(tokens.tolist(), sustain.tolist(), (4, 3), strict=True):
         row = row[: row.index(EOS) + 1]
         assert row[0] == BOS and row.count(BEAT) == n_beats and row[1] == BEAT
