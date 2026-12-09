@@ -42,6 +42,17 @@ def find_guitar_stem(folder_path):
     return None
 
 
+def audio_duration_s(stem_paths: list[str]) -> float:
+    longest = 0.0
+    for path in stem_paths:
+        try:
+            with av.open(path, mode='r') as container:
+                longest = max(longest, (container.duration or 0) / av.time_base)
+        except Exception as e:
+            logger.warning("Error reading %s: %s", path, e)
+    return longest
+
+
 def load_and_mix(stem_paths: list[str], target_sr: int = SR):
     waveforms = []
     for path in stem_paths:
