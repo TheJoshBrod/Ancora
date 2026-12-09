@@ -9,7 +9,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
-from ancora.data.chart.constants import DIFFICULTIES
+from ancora.data.chart.constants import DIFFICULTIES, MAX_FRET
 from ancora.data.tokenizer.constants import BEAT, FRETS_OFFSET, PAD, SUBDIV
 from ancora.data.tokenizer.services import detokenize, lane_shift, times_from_beat_positions
 from ancora.eval.services import score_chart
@@ -24,7 +24,6 @@ from ancora.model.services import (
     token_window,
 )
 from ancora.training.constants import (
-    MAX_FRET,
     SPEC_FREQ_MASK_BINS,
     SPEC_FREQ_MASKS,
     SPEC_MAX_GAIN_DB,

@@ -5,7 +5,7 @@ import pytest
 import torch
 from test_factories import write_training_song
 
-from ancora.data.chart.constants import DIFFICULTIES
+from ancora.data.chart.constants import DIFFICULTIES, MAX_FRET, OPEN_BIT
 from ancora.data.tokenizer.constants import BEAT, BOS, EOS, FRETS_OFFSET, POS_OFFSET, SUBDIV
 from ancora.data.tokenizer.services import detokenize
 from ancora.model.schemas import ModelConfig
@@ -71,9 +71,10 @@ def test_generate_follows_the_grammar(tmp_path, features, fret_temperature):
         [w[1] for w in windows], batch_first=True, padding_value=True
     )
     tokens, sustain = generate(
-        model, audio, mask, torch.tensor([1, 3]), torch.tensor([4, 3]), fret_temperature
+        model, audio, mask, torch.tensor([0, 3]), torch.tensor([4, 3]), fret_temperature
     )
-    for row, sus, n_beats in zip(tokens.tolist(), sustain.tolist(), (4, 3), strict=True):
+    rows = zip(tokens.tolist(), sustain.tolist(), (4, 3), ('easy', 'expert'), strict=True)
+    for row, sus, n_beats, difficulty in rows:
         row = row[: row.index(EOS) + 1]
         assert row[0] == BOS and row.count(BEAT) == n_beats and row[1] == BEAT
         last_pos = -1
@@ -86,6 +87,8 @@ def test_generate_follows_the_grammar(tmp_path, features, fret_temperature):
                 assert tok - POS_OFFSET > last_pos
                 last_pos = tok - POS_OFFSET
         assert all(s >= 0 for t, s in zip(row, sus, strict=False) if t >= FRETS_OFFSET)
+        lane_masks = [(t - FRETS_OFFSET + 1) & ~OPEN_BIT for t in row if t >= FRETS_OFFSET]
+        assert all(m < 1 << MAX_FRET[difficulty] + 1 for m in lane_masks)
 
 
 def test_model_memorizes_one_window(tmp_path):

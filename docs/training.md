@@ -61,7 +61,8 @@ best.pt         checkpoint with the best val F1 (or lowest val loss)
 - **Augmentation:** with probability `--lane-shift-p`, a training window's frets move one
   lane up or down when every note stays in range (Easy within G-Y, Medium within G-B).
 - **Generation:** constrained to valid sequences: `FRETS` only after `POS`, positions rising
-  within a beat, and exactly the window's number of beats. Timing tokens are greedy. Frets
+  within a beat, exactly the window's number of beats, and no lanes past the difficulty's
+  highest (Easy up to yellow, Medium up to blue). Timing tokens are greedy. Frets
   are greedy during training checks; the model charter samples them at temperature 0.8
   from the most likely frets covering 90% of the probability, since greedy frets pile onto
   one lane.
