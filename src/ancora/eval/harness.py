@@ -2,18 +2,19 @@ import json
 import logging
 from pathlib import Path
 
+import numpy as np
+
+from ancora.data.audio.constants import SR
 from ancora.data.audio.services import load_song_audio
+from ancora.data.beats.services import BeatThisTracker, extend_beats
 from ancora.data.chart.services import load_chart
-from ancora.data.preprocess import load_manifest
+from ancora.data.preprocess import load_manifest, song_folder
 from ancora.data.tokenizer.services import times_from_beat_positions
 from ancora.eval.services import evaluate, summarize
 
 logger = logging.getLogger(__name__)
 
-
-def song_folder(data_dir, row):
-    folder = Path(row['source_dir']) / row['source_folder']
-    return folder if folder.is_dir() else Path(data_dir) / 'extracted' / row['source_folder']
+PROGRESS_EVERY = 5
 
 
 def load_songs(data_dir, split, limit=None):
@@ -31,16 +32,37 @@ def load_songs(data_dir, split, limit=None):
     return songs
 
 
-def charter_predict(charter, folders):
+def tracked_beats(data_dir):
+    tracker = None
+
+    def beats_for(song_id, mix):
+        nonlocal tracker
+        path = Path(data_dir) / 'tokens' / song_id / 'beats_tracker.npz'
+        if path.exists():
+            return np.load(path)['beats']
+        tracker = tracker or BeatThisTracker()
+        return extend_beats(tracker.track(mix)[0], mix.shape[1] / SR)
+
+    return beats_for
+
+
+def charter_predict(charter, folders, beats_for=None):
     loaded = {}
+    started = 0
 
     def predict(song_id, difficulty, beats):
+        nonlocal started
         if song_id not in loaded:
             loaded.clear()
             loaded[song_id] = load_song_audio(str(folders[song_id]))[0]
+            started += 1
+            if started % PROGRESS_EVERY == 0:
+                logger.info("Charting song %d/%d", started, len(folders))
         if loaded[song_id] is None:
             logger.warning("No audio for %s", song_id)
             return []
+        if beats_for is not None:
+            beats = beats_for(song_id, loaded[song_id])
         notes = charter.chart(loaded[song_id], beats, difficulty)
         on = times_from_beat_positions([n[0] for n in notes], beats)
         off = times_from_beat_positions([n[0] + n[2] for n in notes], beats)
@@ -54,10 +76,14 @@ def read_rows(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
-def run(data_dir, out_dir, charter, split='test', limit=None):
+def run(data_dir, out_dir, charter, split='test', limit=None, beats='chart'):
     songs = load_songs(data_dir, split, limit)
-    logger.info("Charting %d %s songs with %s", len(songs), split, charter.name)
-    predict = charter_predict(charter, {song_id: folder for song_id, _, folder in songs})
+    logger.info("Charting %d %s songs with %s on %s beats", len(songs), split, charter.name, beats)
+    predict = charter_predict(
+        charter,
+        {song_id: folder for song_id, _, folder in songs},
+        tracked_beats(data_dir) if beats == 'tracker' else None,
+    )
     rows = evaluate([(song_id, chart, chart.beat_times()) for song_id, chart, _ in songs], predict)
     summary = summarize(rows)
 

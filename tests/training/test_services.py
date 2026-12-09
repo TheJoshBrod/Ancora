@@ -1,9 +1,10 @@
 import json
 import math
 
+import numpy as np
 import pytest
 import torch
-from test_factories import write_training_data, write_training_song
+from test_factories import write_tracker_files, write_training_data, write_training_song
 
 from ancora.data.tokenizer.constants import FRETS_OFFSET
 from ancora.model.schemas import ModelConfig
@@ -33,6 +34,20 @@ def test_windows_cover_every_chart(tmp_path):
     batch = collate([data[i] for i in range(len(data))])
     assert batch['audio'].shape == (6, 4 * 48, 80)
     assert batch['tokens'].shape[0] == 6 and batch['difficulty'].tolist().count(1) == 3
+
+
+def test_tracker_windows_use_tracker_beats_tokens_and_mel(tmp_path):
+    write_training_song(tmp_path, 's')
+    beats = write_tracker_files(tmp_path, 's')
+    write_training_song(tmp_path, 'no_tracker')
+    data = WindowDataset(tmp_path, ['s', 'no_tracker'], 'mel', 4, train=False, beats='tracker')
+    assert sorted((song, d, s) for song, d, s, _ in data.items) == [
+        ('s', 'medium', 0),
+        ('s', 'medium', 4),
+    ]
+    assert np.array_equal(data.audio['s'][1], beats)
+    mel = np.load(tmp_path / 'tokens' / 's' / 'mel_beat48_tracker.npy')
+    assert torch.equal(data[0]['audio'][:48], torch.as_tensor(mel[:48].astype(np.float32)))
 
 
 def test_lane_shift_moves_the_whole_window(tmp_path):
@@ -101,6 +116,22 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
     assert all(0.0 <= m['val_f1'] <= 1.0 for m in lines)
     assert (out / 'last.pt').exists() and best == out / 'best.pt'
     assert load_model(best).config.features == features
+
+
+def test_train_on_tracker_beats(tmp_path):
+    write_training_data(tmp_path / 'data', tracker=True)
+    out = tmp_path / 'run'
+    train(
+        tmp_path / 'data',
+        out,
+        ModelConfig(window_beats=4, **TINY),
+        TrainConfig(
+            epochs=1, batch_size=4, warmup_steps=2, beats='tracker', num_workers=0, device='cpu'
+        ),
+    )
+    (metrics,) = _metrics(out)
+    assert math.isfinite(metrics['val_loss']) and 0.0 <= metrics['val_f1'] <= 1.0
+    assert json.loads((out / 'config.json').read_text())['train']['beats'] == 'tracker'
 
 
 def test_training_stops_when_checks_stop_improving(tmp_path):

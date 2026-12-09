@@ -14,6 +14,7 @@ class TrainConfig:
     lane_shift_p: float = 0.3
     spec_augment: bool = False
     fret_dropout: float = 0.5
+    beats: str = 'chart'
     eval_every: int = 0
     patience: int = 3
     val_f1_songs: int = 50

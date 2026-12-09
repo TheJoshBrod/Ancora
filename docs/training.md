@@ -23,6 +23,9 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
   for a random fret from the same window with this chance. Targets are unchanged, so the
   decoder has to take lanes from the audio instead of continuing the chart's pattern.
   0 turns it off.
+- `--beats` (default `chart`): train on the chart's own tempo map or on tracker beats
+  (`tracker`, which needs [tracker beats](preprocessing.md#tracker-beats)). Tracker beats
+  are what the model gets at inference.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
 - `--patience` (default 3): stop after this many validation checks without improvement.
   0 never stops early.

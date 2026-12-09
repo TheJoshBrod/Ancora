@@ -11,6 +11,7 @@ HOP_S = 0.005
 class BeatSyncMel:
     name = 'mel'
     filename = 'mel_beat48'
+    beat_synced = True
 
     def __init__(self, device: str, n_mels: int = 80):
         self.device = device

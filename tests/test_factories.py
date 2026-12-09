@@ -142,8 +142,27 @@ def write_training_song(data_dir, song_id, n_beats=12, frets=(1, 2, 4), seed=0):
     return beats
 
 
-def write_training_data(data_dir, train=('a', 'b'), val=('c',)):
+def write_tracker_files(data_dir, song_id, n_beats=8, seed=0):
+    rng = np.random.default_rng(seed)
+    song_dir = Path(data_dir) / 'tokens' / song_id
+    beats = 0.8 * np.arange(n_beats)
+    starts = np.arange(n_beats - 1, dtype=np.float64)
+    medium = tokenize(starts, starts + 0.5, [1] * len(starts), n_beats=n_beats)
+    np.savez(song_dir / 'beats_tracker.npz', beats=beats, downbeats=beats[::4])
+    np.savez(
+        song_dir / 'tokens_tracker.npz',
+        medium_tracker_tokens=medium.tokens,
+        medium_tracker_sustain=medium.sustain,
+    )
+    n_mel = (n_beats - 1) * SUBDIV + 1
+    np.save(song_dir / 'mel_beat48_tracker.npy', rng.normal(size=(n_mel, 80)).astype(np.float16))
+    return beats
+
+
+def write_training_data(data_dir, train=('a', 'b'), val=('c',), tracker=False):
     for i, song_id in enumerate([*train, *val]):
         write_training_song(data_dir, song_id, seed=i)
+        if tracker:
+            write_tracker_files(data_dir, song_id, seed=i)
     split = {'train': list(train), 'val': list(val), 'test': []}
     (Path(data_dir) / 'dataset_split.json').write_text(json.dumps(split))

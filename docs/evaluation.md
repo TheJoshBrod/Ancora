@@ -20,9 +20,13 @@ uv run scripts/evaluate.py --charter model --checkpoint outputs/run1/best.pt \
 - `--fret-temperature` (default 0.8): how the model picks frets. Timing is always the most
   likely choice; frets are sampled at this temperature from the most likely ones covering
   90% of the probability. 0 always picks the most likely fret.
+- `--beats` (default `chart`): beats the charter gets. `chart` is the chart's own tempo map;
+  `tracker` is Beat This! beats, read from `data/tokens/<song_id>/beats_tracker.npz` when
+  saved and tracked from the audio otherwise. Scoring is in seconds either way, against the
+  chart's own notes.
 - `--limit`, `--device`.
 
-Beats come from each chart's tempo map, for both the charter and the scoring.
+Progress is logged every 5 songs.
 
 ## Outputs
 

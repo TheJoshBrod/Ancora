@@ -36,6 +36,12 @@ def main():
         help='Chance of hiding each earlier fret token from the decoder while training',
     )
     parser.add_argument(
+        '--beats',
+        default=train_defaults.beats,
+        choices=['chart', 'tracker'],
+        help="Beat grid to train on: the chart's tempo map or tracker beats (default: chart)",
+    )
+    parser.add_argument(
         '--eval-every',
         type=int,
         default=train_defaults.eval_every,
@@ -77,6 +83,7 @@ def main():
         lane_shift_p=args.lane_shift_p,
         spec_augment=args.spec_augment,
         fret_dropout=args.fret_dropout,
+        beats=args.beats,
         eval_every=args.eval_every,
         patience=args.patience,
         val_f1_songs=args.val_f1_songs,

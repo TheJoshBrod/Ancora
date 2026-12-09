@@ -1,6 +1,7 @@
 from ancora.data.tokenizer.constants import SUSTAIN_CLASSES
 
 FEATURE_FILES = {'mel': 'mel_beat48', 'encodec': 'audio_codes'}
+BEAT_SYNCED_FEATURES = ('mel',)
 WINDOW_BEATS = 32
 MEL_BINS = 80
 MEL_PATCH = 4

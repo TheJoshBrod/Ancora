@@ -36,6 +36,11 @@ def main():
         help='Process only the primary chart of each song, not every copy',
     )
     parser.add_argument('--reprocess', action='store_true', help='Re-run songs already marked done')
+    parser.add_argument(
+        '--track-beats',
+        action='store_true',
+        help='Also tokenize on Beat This! tracker beats and save beat-synced features for them',
+    )
     args = parser.parse_args()
 
     if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.encoding.lower() != 'utf-8':
@@ -50,6 +55,7 @@ def main():
         guitar_stem=args.guitar_stem,
         primary_only=args.primary_only,
         reprocess=args.reprocess,
+        track_beats=args.track_beats,
     )
 
 

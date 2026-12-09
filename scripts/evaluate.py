@@ -54,6 +54,12 @@ def main():
         default=FRET_TEMPERATURE,
         help='Sampling temperature for model frets; 0 picks the most likely fret',
     )
+    parser.add_argument(
+        '--beats',
+        default='chart',
+        choices=['chart', 'tracker'],
+        help="Beats the charter gets: the chart's tempo map or Beat This! beats (default: chart)",
+    )
     parser.add_argument('--out', required=True, help='Folder for rows.jsonl and summary.json')
     parser.add_argument('--limit', type=int, default=None, help='Evaluate at most N songs')
     parser.add_argument('--baseline', help="Another run's rows.jsonl to compare against")
@@ -72,7 +78,12 @@ def main():
         else {}
     )
     rows, summary = run(
-        args.data, args.out, build_charter(args.charter, **kwargs), args.split, args.limit
+        args.data,
+        args.out,
+        build_charter(args.charter, **kwargs),
+        args.split,
+        args.limit,
+        args.beats,
     )
     print_summary(summary)
     if args.baseline:

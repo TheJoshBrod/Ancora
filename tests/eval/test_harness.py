@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
 from test_factories import write_audio, write_chart
@@ -40,6 +41,27 @@ def test_charting_the_reference_scores_perfectly(tmp_path):
     assert summary['all']['n_charts'] == 2
     assert read_rows(tmp_path / 'out' / 'rows.jsonl') == json.loads(json.dumps(rows))
     assert json.loads((tmp_path / 'out' / 'summary.json').read_text())['all']['f1'] == 1.0
+
+
+class BeatsCharter:
+    name = 'beats'
+
+    def __init__(self):
+        self.seen = []
+
+    def chart(self, waveform, beat_times_s, difficulty):
+        self.seen.append(np.asarray(beat_times_s))
+        return []
+
+
+def test_tracker_beats_come_from_the_saved_file(tmp_path):
+    data, _ = _data(tmp_path)
+    cached = np.array([0.0, 0.4, 0.8, 1.2])
+    (data / 'tokens' / 's').mkdir(parents=True)
+    np.savez(data / 'tokens' / 's' / 'beats_tracker.npz', beats=cached, downbeats=cached[:1])
+    charter = BeatsCharter()
+    run(data, tmp_path / 'out', charter, beats='tracker')
+    assert len(charter.seen) == 2 and all(np.array_equal(b, cached) for b in charter.seen)
 
 
 def test_onset_charter_runs_end_to_end(tmp_path):
