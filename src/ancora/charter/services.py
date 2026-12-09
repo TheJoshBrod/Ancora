@@ -1,4 +1,6 @@
+import shutil
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -17,7 +19,10 @@ from ancora.charter.constants import (
 )
 from ancora.charter.schemas import Charter, ChartNotes
 from ancora.data.audio.constants import SR
-from ancora.data.audio.services import ENCODERS
+from ancora.data.audio.services import ENCODERS, find_audio_stems, load_and_mix
+from ancora.data.beats.services import extend_beats
+from ancora.data.chart.constants import DIFFICULTIES
+from ancora.data.chart.services import export_chart, export_song_ini
 from ancora.data.tokenizer.constants import SUSTAIN_CLASSES
 from ancora.data.tokenizer.services import subdivision_times, times_from_beat_positions
 from ancora.model.services import chart_song, load_model
@@ -107,3 +112,22 @@ CHARTERS: dict[str, Callable[..., Charter]] = {
 
 def build_charter(name, **kwargs) -> Charter:
     return CHARTERS[name](**kwargs)
+
+
+def chart_audio(audio, charter: Charter, tracker, out_dir, name, artist, difficulties=DIFFICULTIES):
+    audio, out_dir = Path(audio), Path(out_dir)
+    stems = find_audio_stems(audio) if audio.is_dir() else [str(audio)]
+    mix = load_and_mix(stems)
+    if mix is None:
+        raise ValueError(f'No readable audio in {audio}')
+    duration = mix.shape[1] / SR
+    beats = extend_beats(tracker.track(mix)[0], duration)
+    notes = {d: charter.chart(mix, beats, d) for d in difficulties}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for stem in map(Path, stems):
+        target = out_dir / (stem.name if audio.is_dir() else f'song{stem.suffix.lower()}')
+        if stem.resolve() != target.resolve():
+            shutil.copyfile(stem, target)
+    export_chart(out_dir / 'notes.chart', notes, beats, name=name, artist=artist)
+    export_song_ini(out_dir / 'song.ini', name, artist, song_length_s=duration)
+    return notes

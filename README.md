@@ -29,20 +29,34 @@ Ancora ships code (and possibly model weights), never songs. You train it on cha
 ## Roadmap
 
 1. Preprocessing: chart parsing, catalog, beat-aligned tokens, audio features, song-level
-   split. **Done** (not yet run at scale on real songs).
-2. Beat tracker: compare candidates against chart tempo maps and pick one.
-3. Evaluation harness.
+   split. **Done**, run on about 4,600 charts.
+2. Beat tracker: compare candidates against chart tempo maps and pick one. **Done**:
+   Beat This! (see [docs/preprocessing.md](docs/preprocessing.md#tracker-beats)).
+3. Evaluation harness. **Done.**
 4. Baseline: score an existing open-source charter on the held-out songs.
-5. Model and training.
-6. Export to `.chart` + `song.ini` and playtest in Clone Hero.
+5. Model and training. **Done** on chart beats; training on tracker beats in progress.
+6. Export to `.chart` + `song.ini` (**done**, `scripts/chart.py`) and playtest in Clone Hero.
 
 Later (v2): HOPO, tap and star-power placement as a second pass; section labels as input;
 a real-vs-generated critic for best-of-N sampling; preference fine-tuning.
 
 ## Status
 
-Early-stage development. Preprocessing, evaluation and a first model and trainer exist; the
-model has not been trained at scale.
+Early-stage development. The model is trained on about 3,700 songs. On 461 held-out songs,
+given the charts' own beats, it reaches onset F1 0.69 (±100 ms), against 0.49 for a simple
+onset-detection charter; its fret choices follow the music only weakly (lane accuracy about
+0.2).
+
+## Charting a song
+
+```bash
+uv run scripts/chart.py --audio "path/to/song.ogg" --checkpoint outputs/run1/best.pt \
+    --out "path/to/Clone Hero/Songs/My Song" --name "My Song" --artist "Someone"
+```
+
+`--audio` takes one audio file or a folder of stems. Beats come from Beat This!, so no tempo
+is needed. The output folder holds `notes.chart`, `song.ini` and the audio, ready for Clone
+Hero.
 
 ## Development
 
