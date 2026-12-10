@@ -23,7 +23,11 @@ uv run scripts/evaluate.py --charter model --checkpoint outputs/run1/best.pt \
 - `--beats` (default `chart`): beats the charter gets. `chart` is the chart's own tempo map;
   `tracker` is Beat This! beats, read from `data/tokens/<song_id>/beats_tracker.npz` when
   saved and tracked from the audio otherwise. Scoring is in seconds either way, against the
-  chart's own notes.
+  chart's own notes. `tracker16` is the same beats for a model trained with `--beats tracker16`.
+- `--note-bias` (default 0): subtracted from the model's note-position logits, so a note needs
+  more confidence to be written. One value, or four for easy medium hard expert. `0.5 0 0.8 0.7`
+  brings every difficulty to within 10% of the real note count but costs 0.025 test F1: it
+  drops real notes about as often as extra ones.
 - `--limit`, `--device`.
 
 Progress is logged every 5 songs.
@@ -47,5 +51,5 @@ The printed table:
 | prec, recall | onset precision and recall |
 | lane | exact fret match on matched notes |
 | contour | whether each step between matched notes goes up, down or stays on the same lowest lane, as in the chart |
-| count | predicted notes / reference notes |
+| count | predicted notes / reference notes, mean over charts. A few charts with 1-3 notes give ratios in the hundreds, so this is far above the pooled ratio (total predicted / total reference notes) |
 | offset | mean per-song time offset found by the search (±200 ms) |

@@ -24,8 +24,12 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
   decoder has to take lanes from the audio instead of continuing the chart's pattern.
   0 turns it off.
 - `--beats` (default `chart`): train on the chart's own tempo map or on tracker beats
-  (`tracker`, which needs [tracker beats](preprocessing.md#tracker-beats)). Keep `chart`;
-  see [Beat grid](#beat-grid).
+  (`tracker`, which needs [tracker beats](preprocessing.md#tracker-beats), or `tracker16`,
+  the same with notes snapped to the nearest 16th). Keep `chart`; see [Beat grid](#beat-grid).
+- `--beat-weight` (default 1): loss weight on `BEAT` and `EOS` targets, the choice to write
+  no more notes in a beat. One value, or four for easy medium hard expert. Above 1, extra
+  notes cost more. `2 1 2 1` made Easy write half the real notes and cost 0.075 test F1, so
+  keep 1.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
 - `--patience` (default 3): stop after this many validation checks without improvement.
   0 never stops early.
@@ -90,12 +94,17 @@ Train on chart beats and chart on tracker beats. On the 461 test songs (frets at
 | chart / chart | 0.686 | 2.17 |
 | chart / tracker | 0.661 | 2.14 |
 | tracker / tracker | 0.434 | 0.77 |
+| tracker16 / tracker | 0.657 | 2.05 |
 
 The tracker grid itself loses no timing: reference charts re-tokenized on it score F1 0.997
 or better. But tracker beats jitter by ~10 ms, so notes land 1-3 positions off musical
 subdivisions (23% of Expert notes on a 16th position, against 89% on chart beats). The
 model's probability for one note is split across neighbouring positions, so it under-charts.
-Snapping tracker positions to the nearest musical subdivision might fix this; untried.
+
+Snapping training notes to the nearest 16th of the tracker grid (`tracker16`) fixes the
+under-charting but is still 0.004 F1 below training on chart beats (p=0.004), and Expert
+writes 1.30x the real notes pooled over songs, against 1.04x. Snapping merges 9.6% of Expert
+notes (16th-note triplets and 32nds).
 
 ## Known limitations
 
