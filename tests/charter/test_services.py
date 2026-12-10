@@ -1,11 +1,14 @@
+import wave
+
 import numpy as np
 import pytest
 import torch
 from test_factories import write_training_data
 
 from ancora.charter.constants import ONSET_STYLES
-from ancora.charter.services import build_charter
+from ancora.charter.services import build_charter, chart_audio
 from ancora.data.audio.constants import SR
+from ancora.data.chart.services import load_chart
 from ancora.model.schemas import ModelConfig
 from ancora.training.schemas import TrainConfig
 from ancora.training.services import train
@@ -50,6 +53,39 @@ def test_gaps_become_sustains():
 
 def test_silence_gives_no_notes():
     assert build_charter('onset').chart(torch.zeros(1, SR * 11), BEATS, 'hard') == []
+
+
+class EvenTracker:
+    def track(self, mix):
+        return np.arange(0.5, mix.shape[1] / SR - 0.5, 0.5), np.array([0.5])
+
+
+def test_chart_audio_writes_a_clone_hero_folder(tmp_path):
+    pcm = (_tones([440] * N_HITS).numpy()[0] * 0.5 * 32767).astype('<i2')
+    with wave.open(str(tmp_path / 'song.wav'), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(pcm.tobytes())
+    out = tmp_path / 'out'
+    notes = chart_audio(
+        tmp_path / 'song.wav',
+        build_charter('onset'),
+        EvenTracker(),
+        out,
+        'Test "Song"',
+        'Tester',
+        ('easy', 'expert'),
+    )
+    assert set(notes) == {'easy', 'expert'} and all(notes.values())
+    assert sorted(p.name for p in out.iterdir()) == ['notes.chart', 'song.ini', 'song.wav']
+    chart = load_chart(str(out))
+    assert chart is not None
+    assert chart.difficulties_present() == ['easy', 'expert']
+    assert {d: len({n.tick for n in chart.notes[d]}) for d in notes} == {
+        d: len(n) for d, n in notes.items()
+    }
+    assert 'artist = Tester' in (out / 'song.ini').read_text()
 
 
 def test_model_charter_charts_every_window(tmp_path):

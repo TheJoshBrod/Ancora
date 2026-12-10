@@ -1,4 +1,8 @@
-MAX_FRET = {'easy': 2, 'medium': 3, 'hard': 4, 'expert': 4}
+BEAT_FILES = {
+    'chart': ('chart.npz', 'beats_chart', 'tokens.npz'),
+    'tracker': ('beats_tracker.npz', 'beats', 'tokens_tracker.npz'),
+    'tracker16': ('beats_tracker.npz', 'beats', 'tokens_tracker16.npz'),
+}
 
 SPEC_TIME_MASKS = 2
 SPEC_TIME_MASK_BEATS = 1.0

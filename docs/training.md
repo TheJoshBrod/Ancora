@@ -19,6 +19,17 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
 - `--dropout` (default 0.1), `--weight-decay` (default 0.01): regularization.
 - `--spec-augment`: while training, mask up to 2 spans of 1 beat and 2 bands of 8 mel bins
   in each window, and change its gain by up to ±6 dB. Mel only.
+- `--fret-dropout` (default 0.5): while training, swap each earlier fret token the decoder sees
+  for a random fret from the same window with this chance. Targets are unchanged, so the
+  decoder has to take lanes from the audio instead of continuing the chart's pattern.
+  0 turns it off.
+- `--beats` (default `chart`): train on the chart's own tempo map or on tracker beats
+  (`tracker`, which needs [tracker beats](preprocessing.md#tracker-beats), or `tracker16`,
+  the same with notes snapped to the nearest 16th). Keep `chart`; see [Beat grid](#beat-grid).
+- `--beat-weight` (default 1): loss weight on `BEAT` and `EOS` targets, the choice to write
+  no more notes in a beat. One value, or four for easy medium hard expert. Above 1, extra
+  notes cost more. `2 1 2 1` made Easy write half the real notes and cost 0.075 test F1, so
+  keep 1.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
 - `--patience` (default 3): stop after this many validation checks without improvement.
   0 never stops early.
@@ -39,7 +50,7 @@ Under `--out`:
 ```
 config.json     model and training settings
 metrics.jsonl   one line per check: epoch, step, train token/sustain loss, val loss,
-                val F1 and lane accuracy, learning rate
+                val F1, lane and contour accuracy, learning rate
 last.pt         checkpoint at the latest check
 best.pt         checkpoint with the best val F1 (or lowest val loss)
 ```
@@ -56,8 +67,12 @@ best.pt         checkpoint with the best val F1 (or lowest val loss)
   sustain class at each `FRETS` token.
 - **Augmentation:** with probability `--lane-shift-p`, a training window's frets move one
   lane up or down when every note stays in range (Easy within G-Y, Medium within G-B).
-- **Generation:** greedy, constrained to valid sequences: `FRETS` only after `POS`,
-  positions rising within a beat, and exactly the window's number of beats.
+- **Generation:** constrained to valid sequences: `FRETS` only after `POS`, positions rising
+  within a beat, exactly the window's number of beats, and no lanes past the difficulty's
+  highest (Easy up to yellow, Medium up to blue). Timing tokens are greedy. Frets
+  are greedy during training checks; the model charter samples them at temperature 0.8
+  from the most likely frets covering 90% of the probability, since greedy frets pile onto
+  one lane.
 
 ## Using a checkpoint
 
@@ -70,8 +85,28 @@ notes = charter.chart(waveform, beat_times_s, 'medium')
 
 `notes` is `[(beat, frets, sustain_beats)]`, ready for the `.chart` exporter.
 
+## Beat grid
+
+Train on chart beats and chart on tracker beats. On the 461 test songs (frets at T=0.8):
+
+| trained on / charted on | F1 | note count |
+|---|---|---|
+| chart / chart | 0.686 | 2.17 |
+| chart / tracker | 0.661 | 2.14 |
+| tracker / tracker | 0.434 | 0.77 |
+| tracker16 / tracker | 0.657 | 2.05 |
+
+The tracker grid itself loses no timing: reference charts re-tokenized on it score F1 0.997
+or better. But tracker beats jitter by ~10 ms, so notes land 1-3 positions off musical
+subdivisions (23% of Expert notes on a 16th position, against 89% on chart beats). The
+model's probability for one note is split across neighbouring positions, so it under-charts.
+
+Snapping training notes to the nearest 16th of the tracker grid (`tracker16`) fixes the
+under-charting but is still 0.004 F1 below training on chart beats (p=0.004), and Expert
+writes 1.30x the real notes pooled over songs, against 1.04x. Snapping merges 9.6% of Expert
+notes (16th-note triplets and 32nds).
+
 ## Known limitations
 
-- Beats come from the chart's tempo map; there is no beat tracker yet.
 - Model selection uses validation loss, not F1 on generated charts.
 - Separate guitar-stem features (`*_guitar.npy`) are not used.

@@ -2,6 +2,7 @@ import argparse
 import logging
 import sys
 
+from ancora.charter.constants import FRET_TEMPERATURE
 from ancora.charter.services import CHARTERS, build_charter
 from ancora.eval.harness import read_rows, run
 from ancora.eval.services import paired_compare
@@ -14,10 +15,11 @@ COLUMNS = (
     ('precision', 'prec', '{:.3f}'),
     ('recall', 'recall', '{:.3f}'),
     ('lane_accuracy', 'lane', '{:.3f}'),
+    ('contour_accuracy', 'contour', '{:.3f}'),
     ('count_ratio', 'count', '{:.2f}'),
     ('offset_s', 'offset', '{:+.3f}'),
 )
-COMPARE_METRICS = ('f1', 'lane_accuracy')
+COMPARE_METRICS = ('f1', 'lane_accuracy', 'contour_accuracy')
 
 
 def print_summary(summary):
@@ -46,6 +48,26 @@ def main():
     parser.add_argument('--charter', default='model', choices=list(CHARTERS))
     parser.add_argument('--checkpoint', help='Model checkpoint (for --charter model)')
     parser.add_argument('--device', default='', help='Model device (default: cuda if available)')
+    parser.add_argument(
+        '--fret-temperature',
+        type=float,
+        default=FRET_TEMPERATURE,
+        help='Sampling temperature for model frets; 0 picks the most likely fret',
+    )
+    parser.add_argument(
+        '--note-bias',
+        type=float,
+        nargs='+',
+        default=[0.0],
+        help='Subtracted from note logits; higher writes fewer notes. One value, or four for '
+        'easy medium hard expert',
+    )
+    parser.add_argument(
+        '--beats',
+        default='chart',
+        choices=['chart', 'tracker', 'tracker16'],
+        help="Beats the charter gets: the chart's tempo map or Beat This! beats (default: chart)",
+    )
     parser.add_argument('--out', required=True, help='Folder for rows.jsonl and summary.json')
     parser.add_argument('--limit', type=int, default=None, help='Evaluate at most N songs')
     parser.add_argument('--baseline', help="Another run's rows.jsonl to compare against")
@@ -55,10 +77,22 @@ def main():
         parser.error('--charter model needs --checkpoint')
     logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
     kwargs = (
-        {'checkpoint': args.checkpoint, 'device': args.device} if args.charter == 'model' else {}
+        {
+            'checkpoint': args.checkpoint,
+            'device': args.device,
+            'fret_temperature': args.fret_temperature,
+            'note_bias': args.note_bias,
+        }
+        if args.charter == 'model'
+        else {}
     )
     rows, summary = run(
-        args.data, args.out, build_charter(args.charter, **kwargs), args.split, args.limit
+        args.data,
+        args.out,
+        build_charter(args.charter, **kwargs),
+        args.split,
+        args.limit,
+        args.beats,
     )
     print_summary(summary)
     if args.baseline:

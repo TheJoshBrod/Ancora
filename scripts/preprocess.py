@@ -42,6 +42,11 @@ def main():
         default=1,
         help='Songs processed in parallel; each worker loads its own encoders (~1.5 GB GPU)',
     )
+    parser.add_argument(
+        '--track-beats',
+        action='store_true',
+        help='Also tokenize on Beat This! tracker beats and save beat-synced features for them',
+    )
     args = parser.parse_args()
 
     if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.encoding.lower() != 'utf-8':
@@ -57,6 +62,7 @@ def main():
         primary_only=args.primary_only,
         reprocess=args.reprocess,
         workers=args.workers,
+        track_beats=args.track_beats,
     )
 
 

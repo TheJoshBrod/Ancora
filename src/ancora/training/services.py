@@ -9,11 +9,11 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
-from ancora.data.chart.constants import DIFFICULTIES
-from ancora.data.tokenizer.constants import BEAT, PAD, SUBDIV
+from ancora.data.chart.constants import DIFFICULTIES, MAX_FRET
+from ancora.data.tokenizer.constants import BEAT, FRETS_OFFSET, PAD, SUBDIV
 from ancora.data.tokenizer.services import detokenize, lane_shift, times_from_beat_positions
 from ancora.eval.services import score_chart
-from ancora.model.constants import FEATURE_FILES
+from ancora.model.constants import BEAT_SYNCED_FEATURES, FEATURE_FILES
 from ancora.model.schemas import ModelConfig
 from ancora.model.services import (
     ChartModel,
@@ -24,7 +24,7 @@ from ancora.model.services import (
     token_window,
 )
 from ancora.training.constants import (
-    MAX_FRET,
+    BEAT_FILES,
     SPEC_FREQ_MASK_BINS,
     SPEC_FREQ_MASKS,
     SPEC_MAX_GAIN_DB,
@@ -57,29 +57,49 @@ def spec_augment(mel, n_valid):
     return mel
 
 
+def load_song(song_dir, features, beats):
+    beat_file, beat_key, token_file = BEAT_FILES[beats]
+    suffix = '_tracker' if beats != 'chart' and features in BEAT_SYNCED_FEATURES else ''
+    feature_path = song_dir / f'{FEATURE_FILES[features]}{suffix}.npy'
+    for path in (feature_path, song_dir / beat_file):
+        if not path.exists():
+            logger.warning("Skipping %s: no %s", song_dir.name, path.name)
+            return None
+    return (
+        np.load(feature_path, mmap_mode='r'),
+        np.load(song_dir / beat_file)[beat_key],
+        np.load(song_dir / token_file),
+    )
+
+
 class WindowDataset(Dataset):
     def __init__(
-        self, data_dir, song_ids, features, window_beats, train, lane_shift_p=0.0, augment=False
+        self,
+        data_dir,
+        song_ids,
+        features,
+        window_beats,
+        train,
+        lane_shift_p=0.0,
+        augment=False,
+        beats='chart',
     ):
         self.features, self.window, self.train = features, window_beats, train
         self.lane_shift_p = lane_shift_p
         self.augment = augment and train and features == 'mel'
         self.audio, self.charts, self.items = {}, {}, []
         for song_id in song_ids:
-            song_dir = Path(data_dir) / 'tokens' / song_id
-            feature_path = song_dir / f'{FEATURE_FILES[features]}.npy'
-            if not feature_path.exists():
-                logger.warning("Skipping %s: no %s", song_id, feature_path.name)
+            song = load_song(Path(data_dir) / 'tokens' / song_id, features, beats)
+            if song is None:
                 continue
-            beats = np.load(song_dir / 'chart.npz')['beats_chart']
-            self.audio[song_id] = (np.load(feature_path, mmap_mode='r'), beats)
-            tokens = np.load(song_dir / 'tokens.npz')
+            feature_array, beat_times, tokens = song
+            self.audio[song_id] = (feature_array, beat_times)
             for d in DIFFICULTIES:
-                if f'{d}_chart_tokens' not in tokens:
+                if f'{d}_{beats}_tokens' not in tokens:
                     continue
-                tok = tokens[f'{d}_chart_tokens'].astype(np.int64)
-                self.charts[song_id, d] = (tok, tokens[f'{d}_chart_sustain'].astype(np.int64))
-                n_beats = min(int((tok == BEAT).sum()), len(beats))
+                tok = tokens[f'{d}_{beats}_tokens'].astype(np.int64)
+                self.charts[song_id, d] = (tok, tokens[f'{d}_{beats}_sustain'].astype(np.int64))
+                n_beats = min(int((tok == BEAT).sum()), len(beat_times))
                 self.items += [(song_id, d, s, n_beats) for s in range(0, n_beats, window_beats)]
 
     def __len__(self):
@@ -127,17 +147,40 @@ def warmup_cosine(step, warmup, total):
     return 0.5 * (1 + math.cos(math.pi * min(progress, 1.0)))
 
 
-def batch_loss(model, batch, device):
+def drop_fret_context(tokens, p):
+    is_fret = tokens >= FRETS_OFFSET
+    drop = is_fret & (torch.rand(tokens.shape, device=tokens.device) < p)
+    frets_first = tokens.gather(1, torch.sort((~is_fret).int(), dim=1, stable=True).indices)
+    pick = (torch.rand(tokens.shape, device=tokens.device) * is_fret.sum(1, keepdim=True)).long()
+    return torch.where(drop, frets_first.gather(1, pick), tokens)
+
+
+def per_difficulty(values, device):
+    if len(values) not in (1, len(DIFFICULTIES)):
+        raise ValueError(f'need 1 or {len(DIFFICULTIES)} values, got {values}')
+    if all(v == 1.0 for v in values):
+        return None
+    return torch.tensor(values, device=device).expand(len(DIFFICULTIES)).clone()
+
+
+def batch_loss(model, batch, device, fret_dropout=0.0, beat_weight=None):
     tokens = batch['tokens'].to(device)
+    inputs = tokens[:, :-1]
+    if fret_dropout:
+        inputs = drop_fret_context(inputs, fret_dropout)
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == 'cuda'):
         token_logits, sustain_logits = model(
             batch['audio'].to(device),
             batch['audio_mask'].to(device),
-            tokens[:, :-1],
+            inputs,
             batch['difficulty'].to(device),
         )
     return chart_loss(
-        token_logits, sustain_logits, tokens[:, 1:], batch['sustain'][:, :-1].to(device)
+        token_logits,
+        sustain_logits,
+        tokens[:, 1:],
+        batch['sustain'][:, :-1].to(device),
+        None if beat_weight is None else beat_weight[batch['difficulty'].to(device)],
     )
 
 
@@ -157,23 +200,20 @@ def _in_seconds(notes, beats):
     return [(float(t), int(n[1]), float(o - t)) for t, o, n in zip(on, off, notes, strict=True)]
 
 
-def chart_quality(model, data_dir, song_ids, device):
+def chart_quality(model, data_dir, song_ids, device, beats='chart'):
     model.eval()
     rows = []
     for song_id in song_ids:
-        song_dir = Path(data_dir) / 'tokens' / song_id
-        feature_path = song_dir / f'{FEATURE_FILES[model.config.features]}.npy'
-        if not feature_path.exists():
+        song = load_song(Path(data_dir) / 'tokens' / song_id, model.config.features, beats)
+        if song is None:
             continue
-        features = np.load(feature_path, mmap_mode='r')
-        beats = np.load(song_dir / 'chart.npz')['beats_chart']
-        tokens = np.load(song_dir / 'tokens.npz')
+        features, beat_times, tokens = song
         for d in DIFFICULTIES:
-            if f'{d}_chart_tokens' not in tokens:
+            if f'{d}_{beats}_tokens' not in tokens:
                 continue
-            ref_tokens = tokens[f'{d}_chart_tokens']
-            song_beats = beats[: min(int((ref_tokens == BEAT).sum()), len(beats))]
-            ref = detokenize(ref_tokens, tokens[f'{d}_chart_sustain'])
+            ref_tokens = tokens[f'{d}_{beats}_tokens']
+            song_beats = beat_times[: min(int((ref_tokens == BEAT).sum()), len(beat_times))]
+            ref = detokenize(ref_tokens, tokens[f'{d}_{beats}_sustain'])
             pred = chart_song(model, features, song_beats, d, device)
             rows.append(
                 score_chart(_in_seconds(ref, song_beats), _in_seconds(pred, song_beats), offset=0.0)
@@ -184,6 +224,7 @@ def chart_quality(model, data_dir, song_ids, device):
     return {
         'val_f1': float(np.mean([r['f1'] for r in rows])),
         'val_lane_accuracy': float(np.mean([r['lane_accuracy'] for r in rows])),
+        'val_contour_accuracy': float(np.mean([r['contour_accuracy'] for r in rows])),
     }
 
 
@@ -202,8 +243,11 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
         True,
         config.lane_shift_p,
         config.spec_augment,
+        config.beats,
     )
-    val_set = WindowDataset(data_dir, split['val'], model_config.features, window, False)
+    val_set = WindowDataset(
+        data_dir, split['val'], model_config.features, window, False, beats=config.beats
+    )
     loader_kw = {
         'batch_size': config.batch_size,
         'collate_fn': collate,
@@ -212,6 +256,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     train_loader = DataLoader(train_set, shuffle=True, **loader_kw)
     val_loader = DataLoader(val_set, **loader_kw)
     logger.info("%d train windows, %d val windows", len(train_set), len(val_set))
+    beat_weight = per_difficulty(config.beat_weight, device)
 
     model = ChartModel(model_config).to(device)
     optimizer = torch.optim.AdamW(
@@ -237,7 +282,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
         n = max(1, n_batches)
         train_loss = (token_sum + config.sustain_weight * sustain_sum) / n
         val_loss = validation_loss(model, val_loader, device, config.sustain_weight)
-        quality = chart_quality(model, data_dir, f1_songs, device)
+        quality = chart_quality(model, data_dir, f1_songs, device, config.beats)
         metrics = {
             'epoch': epoch,
             'step': step,
@@ -272,7 +317,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     stopped = False
     for epoch in range(1, config.epochs + 1):
         for i, batch in enumerate(train_loader):
-            token, sustain = batch_loss(model, batch, device)
+            token, sustain = batch_loss(model, batch, device, config.fret_dropout, beat_weight)
             ((token + config.sustain_weight * sustain) / config.grad_accum).backward()
             token_sum += float(token.detach())
             sustain_sum += float(sustain.detach())

@@ -9,8 +9,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import torch
 
 from ancora.data.audio.constants import AUDIO_EXTS, MAX_AUDIO_S, SR
+from ancora.data.audio.encoders.encodec import EncodecCodes
 from ancora.data.audio.services import (
     audio_duration_s,
     build_encoders,
@@ -18,6 +20,8 @@ from ancora.data.audio.services import (
     load_song_audio,
     save_features,
 )
+from ancora.data.beats.constants import SNAP_GRID
+from ancora.data.beats.services import BeatThisTracker, beat_positions, extend_beats
 from ancora.data.chart.constants import DIFF_ABBR, DIFFICULTIES
 from ancora.data.chart.services import load_chart, parse_ini
 from ancora.data.sng import extract_sng
@@ -182,7 +186,69 @@ def sustain_cutoff_beats(chart):
     return DEFAULT_SUSTAIN_CUTOFF_BEATS
 
 
-def process_folder(folder, source_dir, song_id, out_dir, encoders, guitar_stem):
+def song_folder(data_dir, row):
+    folder = Path(row['source_dir']) / row['source_folder']
+    return folder if folder.is_dir() else Path(data_dir) / 'extracted' / row['source_folder']
+
+
+def tokenize_on_beats(chart, beats, sustain_cutoff, name='tracker', grid=None):
+    tokens, n_offgrid = {}, 0
+    for d in chart.difficulties_present():
+        notes = chart.notes[d]
+        ticks = np.array([n.tick for n in notes], dtype=np.int64)
+        ends = ticks + np.array([n.length for n in notes], dtype=np.int64)
+        starts = beat_positions(chart.ticks_to_seconds(ticks), beats)
+        if grid:
+            starts = np.round(starts * grid) / grid
+        res = tokenize(
+            starts,
+            beat_positions(chart.ticks_to_seconds(ends), beats),
+            np.array([n.frets for n in notes], dtype=np.int64),
+            np.array([n.flags for n in notes], dtype=np.int64),
+            n_beats=len(beats),
+            sustain_cutoff=sustain_cutoff,
+        )
+        tokens[f'{d}_{name}_tokens'] = res.tokens
+        tokens[f'{d}_{name}_sustain'] = res.sustain
+        tokens[f'{d}_{name}_flags'] = res.flags
+        n_offgrid += res.stats.n_offgrid
+    return tokens, n_offgrid
+
+
+def save_snapped_tokens(song_dir, chart, beats):
+    cutoff = sustain_cutoff_beats(chart)
+    tokens, _ = tokenize_on_beats(chart, beats, cutoff, 'tracker16', SNAP_GRID)
+    np.savez_compressed(Path(song_dir) / 'tokens_tracker16.npz', **tokens)
+
+
+def resample_frames(frames, from_times, to_times):
+    frames = np.asarray(frames, dtype=np.float32)
+    out = np.stack([np.interp(to_times, from_times, col) for col in frames.T], axis=1)
+    return out.astype(np.float16)
+
+
+def save_tracker_beats(song_dir, chart, mix, tracker, encoders, resample_saved=False):
+    beats, downbeats = tracker.track(mix)
+    beats = extend_beats(beats, mix.shape[1] / SR)
+    tokens, n_offgrid = tokenize_on_beats(chart, beats, sustain_cutoff_beats(chart))
+    song_dir = Path(song_dir)
+    song_dir.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(song_dir / 'beats_tracker.npz', beats=beats, downbeats=downbeats)
+    np.savez_compressed(song_dir / 'tokens_tracker.npz', **tokens)
+    save_snapped_tokens(song_dir, chart, beats)
+    beat_synced = [e for e in encoders if e.beat_synced]
+    if not resample_saved:
+        save_features(song_dir, beat_synced, mix, subdivision_times(beats), suffix='_tracker')
+        return n_offgrid
+    chart_times = subdivision_times(np.load(song_dir / 'chart.npz')['beats_chart'])
+    for encoder in beat_synced:
+        saved = np.load(song_dir / f'{encoder.filename}.npy')
+        resampled = resample_frames(saved, chart_times, subdivision_times(beats))
+        np.save(song_dir / f'{encoder.filename}_tracker.npy', resampled)
+    return n_offgrid
+
+
+def process_folder(folder, source_dir, song_id, out_dir, encoders, guitar_stem, tracker=None):
     ini = parse_ini(str(folder / 'song.ini'))
     row: dict[str, Any] = {c: '' for c in MANIFEST_COLUMNS}
     row.update(
@@ -303,6 +369,8 @@ def process_folder(folder, source_dir, song_id, out_dir, encoders, guitar_stem):
         song_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(song_dir / 'chart.npz', **raw)
         save_tokens(out_dir, song_id, tok)
+        if tracker is not None:
+            save_tracker_beats(song_dir, chart, mix, tracker, encoders)
     except Exception as e:
         row.update(status='error', error_msg=f'{type(e).__name__}: {e}')
     return row
@@ -318,6 +386,7 @@ def run(
     primary_only=False,
     reprocess=False,
     workers=1,
+    track_beats=False,
 ):
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -349,7 +418,7 @@ def run(
     logger.info("Processing %d songs with %d worker(s)", len(jobs), workers)
 
     for i, (row, folder) in enumerate(
-        _process_jobs(jobs, out_dir, tuple(features), guitar_stem, workers), 1
+        _process_jobs(jobs, out_dir, tuple(features), guitar_stem, workers, track_beats), 1
     ):
         logger.info(
             "[%d/%d] %s -> %s: %s notes [%s]%s",
@@ -373,23 +442,89 @@ def _worker_encoders(features):
     return build_encoders(features)
 
 
-def _process_job(job, out_dir, features, guitar_stem):
+@cache
+def _worker_tracker():
+    return BeatThisTracker()
+
+
+def _process_job(job, out_dir, features, guitar_stem, track_beats):
     song_id, folder, source_dir, duplicate_of = job
+    tracker = _worker_tracker() if track_beats else None
     row = process_folder(
-        folder, source_dir, song_id, out_dir, _worker_encoders(features), guitar_stem
+        folder, source_dir, song_id, out_dir, _worker_encoders(features), guitar_stem, tracker
     )
     row['duplicate_of'] = duplicate_of
     return row, folder
 
 
-def _process_jobs(jobs, out_dir, features, guitar_stem, workers):
+def _process_jobs(jobs, out_dir, features, guitar_stem, workers, track_beats=False):
+    args = (out_dir, features, guitar_stem, track_beats)
     if workers <= 1:
         for job in jobs:
-            yield _process_job(job, out_dir, features, guitar_stem)
+            yield _process_job(job, *args)
         return
     # CUDA cannot be used in forked children, so workers are spawned
     context = multiprocessing.get_context('spawn')
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
-        futures = [pool.submit(_process_job, job, out_dir, features, guitar_stem) for job in jobs]
+        futures = [pool.submit(_process_job, job, *args) for job in jobs]
         for future in as_completed(futures):
             yield future.result()
+
+
+def _snap_tracked(song_dir, folder):
+    chart = load_chart(str(folder))
+    if chart is None:
+        logger.warning("Skipping %s: no chart in %s", song_dir.name, folder)
+        return 0
+    save_snapped_tokens(song_dir, chart, np.load(song_dir / 'beats_tracker.npz')['beats'])
+    return 1
+
+
+def track_existing(out_dir, features=('mel',), limit=None, from_codes=False):
+    out_dir = Path(out_dir).resolve()
+    manifest = load_manifest(out_dir / 'manifest.csv')
+    encoders = build_encoders(features)
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    codec = EncodecCodes(device) if from_codes else None
+    tracker = BeatThisTracker()
+    processed, decoded, n_offgrid, snapped = 0, 0, 0, 0
+    for _, row in manifest[manifest['status'] == 'done'].iterrows():
+        if limit is not None and processed >= limit:
+            break
+        song_dir = out_dir / 'tokens' / str(row['song_id'])
+        folder = song_folder(out_dir, row)
+        if (song_dir / 'beats_tracker.npz').exists():
+            if not (song_dir / 'tokens_tracker16.npz').exists():
+                snapped += _snap_tracked(song_dir, folder)
+            continue
+        codes_path = song_dir / f'{EncodecCodes.filename}.npy'
+        try:
+            chart = load_chart(str(folder))
+            if chart is None:
+                raise ValueError(f'no chart in {folder}')
+            mix = load_song_audio(str(folder))[0]
+            resample_saved = False
+            if mix is None and codec is not None and codes_path.exists():
+                mix = codec.decode(np.load(codes_path))
+                resample_saved = True
+                decoded += 1
+            if mix is None:
+                raise ValueError(f'no audio in {folder}')
+            n_offgrid += save_tracker_beats(song_dir, chart, mix, tracker, encoders, resample_saved)
+        except Exception as e:
+            logger.warning("Skipping %s: %s: %s", row['song_id'], type(e).__name__, e)
+            continue
+        finally:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        processed += 1
+        if processed % 100 == 0:
+            logger.info("Tracked %d songs", processed)
+    logger.info(
+        "Done. Tracked %d songs (%d from EnCodec codes); %d notes off the tracker grid; "
+        "added 16th-snapped tokens to %d already tracked",
+        processed,
+        decoded,
+        n_offgrid,
+        snapped,
+    )

@@ -1,15 +1,22 @@
 import json
 import math
 
+import numpy as np
 import pytest
 import torch
-from test_factories import write_training_data, write_training_song
+from test_factories import write_tracker_files, write_training_data, write_training_song
 
 from ancora.data.tokenizer.constants import FRETS_OFFSET
 from ancora.model.schemas import ModelConfig
 from ancora.model.services import load_model
 from ancora.training.schemas import TrainConfig
-from ancora.training.services import WindowDataset, collate, spec_augment, train
+from ancora.training.services import (
+    WindowDataset,
+    collate,
+    drop_fret_context,
+    spec_augment,
+    train,
+)
 
 TINY = {'d_model': 32, 'n_heads': 2, 'encoder_layers': 1, 'decoder_layers': 1, 'ff_dim': 64}
 
@@ -29,6 +36,20 @@ def test_windows_cover_every_chart(tmp_path):
     assert batch['tokens'].shape[0] == 6 and batch['difficulty'].tolist().count(1) == 3
 
 
+def test_tracker_windows_use_tracker_beats_tokens_and_mel(tmp_path):
+    write_training_song(tmp_path, 's')
+    beats = write_tracker_files(tmp_path, 's')
+    write_training_song(tmp_path, 'no_tracker')
+    data = WindowDataset(tmp_path, ['s', 'no_tracker'], 'mel', 4, train=False, beats='tracker')
+    assert sorted((song, d, s) for song, d, s, _ in data.items) == [
+        ('s', 'medium', 0),
+        ('s', 'medium', 4),
+    ]
+    assert np.array_equal(data.audio['s'][1], beats)
+    mel = np.load(tmp_path / 'tokens' / 's' / 'mel_beat48_tracker.npy')
+    assert torch.equal(data[0]['audio'][:48], torch.as_tensor(mel[:48].astype(np.float32)))
+
+
 def test_lane_shift_moves_the_whole_window(tmp_path):
     write_training_song(tmp_path, 's', frets=(2,))
     torch.manual_seed(0)
@@ -36,6 +57,21 @@ def test_lane_shift_moves_the_whole_window(tmp_path):
     shifted = [_frets(data[i]['tokens'].numpy()) for i in range(len(data))]
     assert all(f in (set(), {1}, {4}) for f in shifted)
     assert {1} in shifted and {4} in shifted
+
+
+def test_fret_dropout_swaps_frets_within_each_window():
+    torch.manual_seed(0)
+    row_a = [1, 3, 4, FRETS_OFFSET, 5, FRETS_OFFSET + 1, 3, 6, FRETS_OFFSET + 3] * 20
+    row_b = [1, 3, 4, FRETS_OFFSET + 7, 3, 5, FRETS_OFFSET + 15] + [0] * (len(row_a) - 7)
+    no_frets = [1, 3, 3, 3] + [0] * (len(row_a) - 4)
+    tokens = torch.tensor([row_a, row_b, no_frets])
+    assert torch.equal(drop_fret_context(tokens, 0.0), tokens)
+    out = drop_fret_context(tokens, 1.0)
+    is_fret = tokens >= FRETS_OFFSET
+    assert torch.equal(out[~is_fret], tokens[~is_fret])
+    for row, new in zip(tokens, out, strict=True):
+        assert set(new[row >= FRETS_OFFSET].tolist()) <= set(row[row >= FRETS_OFFSET].tolist())
+    assert not torch.equal(out[0], tokens[0])
 
 
 def test_spec_augment_stays_inside_the_audio():
@@ -70,7 +106,9 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
         tmp_path / 'data',
         out,
         ModelConfig(features=features, window_beats=4, **TINY),
-        TrainConfig(epochs=2, batch_size=4, warmup_steps=2, num_workers=0, device='cpu'),
+        TrainConfig(
+            epochs=2, batch_size=4, warmup_steps=2, fret_dropout=0.5, num_workers=0, device='cpu'
+        ),
     )
     lines = _metrics(out)
     assert [m['epoch'] for m in lines] == [1, 2]
@@ -78,6 +116,23 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
     assert all(0.0 <= m['val_f1'] <= 1.0 for m in lines)
     assert (out / 'last.pt').exists() and best == out / 'best.pt'
     assert load_model(best).config.features == features
+
+
+@pytest.mark.parametrize('beats', ['tracker', 'tracker16'])
+def test_train_on_tracker_beats(tmp_path, beats):
+    write_training_data(tmp_path / 'data', tracker=True)
+    out = tmp_path / 'run'
+    train(
+        tmp_path / 'data',
+        out,
+        ModelConfig(window_beats=4, **TINY),
+        TrainConfig(
+            epochs=1, batch_size=4, warmup_steps=2, beats=beats, num_workers=0, device='cpu'
+        ),
+    )
+    (metrics,) = _metrics(out)
+    assert math.isfinite(metrics['val_loss']) and 0.0 <= metrics['val_f1'] <= 1.0
+    assert json.loads((out / 'config.json').read_text())['train']['beats'] == beats
 
 
 def test_training_stops_when_checks_stop_improving(tmp_path):
@@ -101,3 +156,20 @@ def test_training_stops_when_checks_stop_improving(tmp_path):
     )
     assert [m['step'] for m in _metrics(out)] == [1, 2]
     assert (out / 'best.pt').exists()
+
+
+def test_train_with_a_per_difficulty_beat_weight(tmp_path):
+    write_training_data(tmp_path / 'data')
+    out = tmp_path / 'run'
+    config = TrainConfig(
+        epochs=1,
+        batch_size=4,
+        warmup_steps=2,
+        beat_weight=(2.0, 1.0, 2.0, 1.0),
+        num_workers=0,
+        device='cpu',
+    )
+    train(tmp_path / 'data', out, ModelConfig(window_beats=4, **TINY), config)
+    (metrics,) = _metrics(out)
+    assert math.isfinite(metrics['train_loss'])
+    assert json.loads((out / 'config.json').read_text())['train']['beat_weight'] == [2, 1, 2, 1]

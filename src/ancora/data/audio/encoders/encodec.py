@@ -8,6 +8,7 @@ from ancora.data.audio.constants import SR
 
 CHUNK_S = 60
 CONTEXT_S = 20
+DECODE_CHUNK_FRAMES = 1500
 
 
 @cache
@@ -33,6 +34,7 @@ def _encode_chunked(fn, waveform, hop, device):
 class EncodecCodes:
     name = 'encodec'
     filename = 'audio_codes'
+    beat_synced = False
 
     def __init__(self, device: str):
         self.device = device
@@ -46,10 +48,21 @@ class EncodecCodes:
         codes = _encode_chunked(self._codes, waveform, self.model.encoder.hop_length, self.device)
         return codes.numpy().astype(np.int16)
 
+    @torch.no_grad()
+    def decode(self, codes: np.ndarray) -> torch.Tensor:
+        codes_t = torch.as_tensor(codes.astype(np.int64), device=self.device)[None]
+        parts = [
+            self.model.decode([(codes_t[..., s : s + DECODE_CHUNK_FRAMES], None)])[0].cpu()
+            for s in range(0, codes_t.shape[-1], DECODE_CHUNK_FRAMES)
+        ]
+        wav = torch.cat(parts, dim=-1)
+        return wav / (wav.abs().max() + 1e-8)
+
 
 class EncodecLatents:
     name = 'latents'
     filename = 'encodec_latents'
+    beat_synced = False
 
     def __init__(self, device: str):
         self.device = device

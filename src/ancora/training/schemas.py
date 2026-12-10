@@ -13,6 +13,9 @@ class TrainConfig:
     sustain_weight: float = 1.0
     lane_shift_p: float = 0.3
     spec_augment: bool = False
+    fret_dropout: float = 0.5
+    beats: str = 'chart'
+    beat_weight: tuple[float, ...] = (1.0,)
     eval_every: int = 0
     patience: int = 3
     val_f1_songs: int = 50
