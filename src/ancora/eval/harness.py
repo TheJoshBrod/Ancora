@@ -85,7 +85,7 @@ def run(data_dir, out_dir, charter, split='test', limit=None, beats='chart'):
     predict = charter_predict(
         charter,
         {song_id: folder for song_id, _, folder in songs},
-        tracked_beats(data_dir) if beats == 'tracker' else None,
+        tracked_beats(data_dir) if beats != 'chart' else None,
     )
     rows = evaluate([(song_id, chart, chart.beat_times()) for song_id, chart, _ in songs], predict)
     summary = summarize(rows)

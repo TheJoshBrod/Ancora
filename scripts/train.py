@@ -38,8 +38,9 @@ def main():
     parser.add_argument(
         '--beats',
         default=train_defaults.beats,
-        choices=['chart', 'tracker'],
-        help="Beat grid to train on: the chart's tempo map or tracker beats (default: chart)",
+        choices=['chart', 'tracker', 'tracker16'],
+        help="Beat grid to train on: the chart's tempo map, tracker beats, or tracker beats "
+        "with notes snapped to the nearest 16th (default: chart)",
     )
     parser.add_argument(
         '--eval-every',

@@ -57,7 +57,7 @@ def main():
     parser.add_argument(
         '--beats',
         default='chart',
-        choices=['chart', 'tracker'],
+        choices=['chart', 'tracker', 'tracker16'],
         help="Beats the charter gets: the chart's tempo map or Beat This! beats (default: chart)",
     )
     parser.add_argument('--out', required=True, help='Folder for rows.jsonl and summary.json')

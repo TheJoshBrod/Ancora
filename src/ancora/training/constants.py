@@ -1,6 +1,7 @@
 BEAT_FILES = {
     'chart': ('chart.npz', 'beats_chart', 'tokens.npz'),
     'tracker': ('beats_tracker.npz', 'beats', 'tokens_tracker.npz'),
+    'tracker16': ('beats_tracker.npz', 'beats', 'tokens_tracker16.npz'),
 }
 
 SPEC_TIME_MASKS = 2

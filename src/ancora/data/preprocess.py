@@ -20,6 +20,7 @@ from ancora.data.audio.services import (
     load_song_audio,
     save_features,
 )
+from ancora.data.beats.constants import SNAP_GRID
 from ancora.data.beats.services import BeatThisTracker, beat_positions, extend_beats
 from ancora.data.chart.constants import DIFF_ABBR, DIFFICULTIES
 from ancora.data.chart.services import load_chart, parse_ini
@@ -190,25 +191,34 @@ def song_folder(data_dir, row):
     return folder if folder.is_dir() else Path(data_dir) / 'extracted' / row['source_folder']
 
 
-def tokenize_on_beats(chart, beats, sustain_cutoff):
+def tokenize_on_beats(chart, beats, sustain_cutoff, name='tracker', grid=None):
     tokens, n_offgrid = {}, 0
     for d in chart.difficulties_present():
         notes = chart.notes[d]
         ticks = np.array([n.tick for n in notes], dtype=np.int64)
         ends = ticks + np.array([n.length for n in notes], dtype=np.int64)
+        starts = beat_positions(chart.ticks_to_seconds(ticks), beats)
+        if grid:
+            starts = np.round(starts * grid) / grid
         res = tokenize(
-            beat_positions(chart.ticks_to_seconds(ticks), beats),
+            starts,
             beat_positions(chart.ticks_to_seconds(ends), beats),
             np.array([n.frets for n in notes], dtype=np.int64),
             np.array([n.flags for n in notes], dtype=np.int64),
             n_beats=len(beats),
             sustain_cutoff=sustain_cutoff,
         )
-        tokens[f'{d}_tracker_tokens'] = res.tokens
-        tokens[f'{d}_tracker_sustain'] = res.sustain
-        tokens[f'{d}_tracker_flags'] = res.flags
+        tokens[f'{d}_{name}_tokens'] = res.tokens
+        tokens[f'{d}_{name}_sustain'] = res.sustain
+        tokens[f'{d}_{name}_flags'] = res.flags
         n_offgrid += res.stats.n_offgrid
     return tokens, n_offgrid
+
+
+def save_snapped_tokens(song_dir, chart, beats):
+    cutoff = sustain_cutoff_beats(chart)
+    tokens, _ = tokenize_on_beats(chart, beats, cutoff, 'tracker16', SNAP_GRID)
+    np.savez_compressed(Path(song_dir) / 'tokens_tracker16.npz', **tokens)
 
 
 def resample_frames(frames, from_times, to_times):
@@ -225,6 +235,7 @@ def save_tracker_beats(song_dir, chart, mix, tracker, encoders, resample_saved=F
     song_dir.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(song_dir / 'beats_tracker.npz', beats=beats, downbeats=downbeats)
     np.savez_compressed(song_dir / 'tokens_tracker.npz', **tokens)
+    save_snapped_tokens(song_dir, chart, beats)
     beat_synced = [e for e in encoders if e.beat_synced]
     if not resample_saved:
         save_features(song_dir, beat_synced, mix, subdivision_times(beats), suffix='_tracker')
@@ -460,6 +471,15 @@ def _process_jobs(jobs, out_dir, features, guitar_stem, workers, track_beats=Fal
             yield future.result()
 
 
+def _snap_tracked(song_dir, folder):
+    chart = load_chart(str(folder))
+    if chart is None:
+        logger.warning("Skipping %s: no chart in %s", song_dir.name, folder)
+        return 0
+    save_snapped_tokens(song_dir, chart, np.load(song_dir / 'beats_tracker.npz')['beats'])
+    return 1
+
+
 def track_existing(out_dir, features=('mel',), limit=None, from_codes=False):
     out_dir = Path(out_dir).resolve()
     manifest = load_manifest(out_dir / 'manifest.csv')
@@ -467,14 +487,16 @@ def track_existing(out_dir, features=('mel',), limit=None, from_codes=False):
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     codec = EncodecCodes(device) if from_codes else None
     tracker = BeatThisTracker()
-    processed, decoded, n_offgrid = 0, 0, 0
+    processed, decoded, n_offgrid, snapped = 0, 0, 0, 0
     for _, row in manifest[manifest['status'] == 'done'].iterrows():
         if limit is not None and processed >= limit:
             break
         song_dir = out_dir / 'tokens' / str(row['song_id'])
-        if (song_dir / 'beats_tracker.npz').exists():
-            continue
         folder = song_folder(out_dir, row)
+        if (song_dir / 'beats_tracker.npz').exists():
+            if not (song_dir / 'tokens_tracker16.npz').exists():
+                snapped += _snap_tracked(song_dir, folder)
+            continue
         codes_path = song_dir / f'{EncodecCodes.filename}.npy'
         try:
             chart = load_chart(str(folder))
@@ -499,8 +521,10 @@ def track_existing(out_dir, features=('mel',), limit=None, from_codes=False):
         if processed % 100 == 0:
             logger.info("Tracked %d songs", processed)
     logger.info(
-        "Done. Tracked %d songs (%d from EnCodec codes); %d notes off the tracker grid",
+        "Done. Tracked %d songs (%d from EnCodec codes); %d notes off the tracker grid; "
+        "added 16th-snapped tokens to %d already tracked",
         processed,
         decoded,
         n_offgrid,
+        snapped,
     )

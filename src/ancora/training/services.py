@@ -59,7 +59,7 @@ def spec_augment(mel, n_valid):
 
 def load_song(song_dir, features, beats):
     beat_file, beat_key, token_file = BEAT_FILES[beats]
-    suffix = '_tracker' if beats == 'tracker' and features in BEAT_SYNCED_FEATURES else ''
+    suffix = '_tracker' if beats != 'chart' and features in BEAT_SYNCED_FEATURES else ''
     feature_path = song_dir / f'{FEATURE_FILES[features]}{suffix}.npy'
     for path in (feature_path, song_dir / beat_file):
         if not path.exists():

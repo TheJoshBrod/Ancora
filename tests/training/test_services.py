@@ -118,7 +118,8 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
     assert load_model(best).config.features == features
 
 
-def test_train_on_tracker_beats(tmp_path):
+@pytest.mark.parametrize('beats', ['tracker', 'tracker16'])
+def test_train_on_tracker_beats(tmp_path, beats):
     write_training_data(tmp_path / 'data', tracker=True)
     out = tmp_path / 'run'
     train(
@@ -126,12 +127,12 @@ def test_train_on_tracker_beats(tmp_path):
         out,
         ModelConfig(window_beats=4, **TINY),
         TrainConfig(
-            epochs=1, batch_size=4, warmup_steps=2, beats='tracker', num_workers=0, device='cpu'
+            epochs=1, batch_size=4, warmup_steps=2, beats=beats, num_workers=0, device='cpu'
         ),
     )
     (metrics,) = _metrics(out)
     assert math.isfinite(metrics['val_loss']) and 0.0 <= metrics['val_f1'] <= 1.0
-    assert json.loads((out / 'config.json').read_text())['train']['beats'] == 'tracker'
+    assert json.loads((out / 'config.json').read_text())['train']['beats'] == beats
 
 
 def test_training_stops_when_checks_stop_improving(tmp_path):

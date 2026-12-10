@@ -149,11 +149,11 @@ def write_tracker_files(data_dir, song_id, n_beats=8, seed=0):
     starts = np.arange(n_beats - 1, dtype=np.float64)
     medium = tokenize(starts, starts + 0.5, [1] * len(starts), n_beats=n_beats)
     np.savez(song_dir / 'beats_tracker.npz', beats=beats, downbeats=beats[::4])
-    np.savez(
-        song_dir / 'tokens_tracker.npz',
-        medium_tracker_tokens=medium.tokens,
-        medium_tracker_sustain=medium.sustain,
-    )
+    for name in ('tracker', 'tracker16'):
+        np.savez(
+            song_dir / f'tokens_{name}.npz',
+            **{f'medium_{name}_tokens': medium.tokens, f'medium_{name}_sustain': medium.sustain},
+        )
     n_mel = (n_beats - 1) * SUBDIV + 1
     np.save(song_dir / 'mel_beat48_tracker.npy', rng.normal(size=(n_mel, 80)).astype(np.float16))
     return beats

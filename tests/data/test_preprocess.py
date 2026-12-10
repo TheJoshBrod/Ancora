@@ -10,6 +10,7 @@ from ancora.data import preprocess as pp
 from ancora.data.audio.encoders.mel import BeatSyncMel
 from ancora.data.audio.services import load_song_audio
 from ancora.data.chart.services import load_chart
+from ancora.data.tokenizer.constants import FRETS_OFFSET, POS_OFFSET, SUBDIV
 from ancora.data.tokenizer.services import subdivision_times, tokenize
 
 
@@ -82,6 +83,19 @@ def test_tracker_beats_get_their_own_tokens_and_mel(tmp_path):
         np.load(song_dir / 'tokens_tracker.npz').files
     )
     assert np.load(song_dir / 'mel_beat48_tracker.npy').shape == ((len(beats) - 1) * 48 + 1, 80)
+    assert 'medium_tracker16_tokens' in np.load(song_dir / 'tokens_tracker16.npz').files
+
+
+def test_snapped_tokens_sit_on_16ths(tmp_path):
+    write_chart(tmp_path)
+    chart = load_chart(str(tmp_path))
+    beats = chart.beat_times()
+    jittered = beats + np.where(np.arange(len(beats)) % 2, 0.01, -0.01)
+    tokens, _ = pp.tokenize_on_beats(chart, jittered, 0.25, 'tracker16', 4)
+    for d in chart.difficulties_present():
+        t = tokens[f'{d}_tracker16_tokens']
+        positions = t[(t >= POS_OFFSET) & (t < FRETS_OFFSET)] - POS_OFFSET
+        assert len(positions) and np.all(positions % (SUBDIV // 4) == 0)
 
 
 def test_saved_features_can_be_resampled_onto_tracker_beats(tmp_path):
