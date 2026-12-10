@@ -6,7 +6,15 @@ import torch
 from test_factories import write_training_song
 
 from ancora.data.chart.constants import DIFFICULTIES, MAX_FRET, OPEN_BIT
-from ancora.data.tokenizer.constants import BEAT, BOS, EOS, FRETS_OFFSET, POS_OFFSET, SUBDIV
+from ancora.data.tokenizer.constants import (
+    BEAT,
+    BOS,
+    EOS,
+    FRETS_OFFSET,
+    POS_OFFSET,
+    SUBDIV,
+    VOCAB_SIZE,
+)
 from ancora.data.tokenizer.services import detokenize
 from ancora.model.schemas import ModelConfig
 from ancora.model.services import (
@@ -109,3 +117,30 @@ def test_model_memorizes_one_window(tmp_path):
     model.eval()
     out, out_sus = generate(model, audio, mask, difficulty, torch.tensor([4]))
     assert detokenize(out[0].numpy(), out_sus[0].numpy()) == detokenize(seq[0], sus[0])
+
+
+def test_note_bias_writes_fewer_notes(tmp_path):
+    beats, _, _, mel, _ = _song(tmp_path)
+    torch.manual_seed(0)
+    model = ChartModel(ModelConfig(window_beats=4, **TINY)).eval()
+    audio, mask = (x[None] for x in audio_window(mel, 'mel', beats, 0, 4))
+    args = (model, audio, mask, torch.tensor([3]), torch.tensor([4]))
+
+    def n_notes(bias):
+        return int((generate(*args, note_bias=bias)[0] >= FRETS_OFFSET).sum())
+
+    assert n_notes(-20.0) > 0 and n_notes(20.0) == 0
+    assert n_notes(-20.0) >= n_notes(0.0) >= n_notes(20.0)
+
+
+def test_beat_weight_raises_the_cost_of_missing_a_beat():
+    logits = torch.zeros(1, 2, VOCAB_SIZE)
+    targets = torch.tensor([[BEAT, POS_OFFSET]])
+    sustain = torch.full((1, 2), -1)
+    plain, _ = chart_loss(logits, logits[..., :1], targets, sustain)
+    weighted, _ = chart_loss(logits, logits[..., :1], targets, sustain, torch.tensor([3.0]))
+    assert torch.isclose(plain, weighted)
+    logits[0, 1, POS_OFFSET] = 5.0
+    plain, _ = chart_loss(logits, logits[..., :1], targets, sustain)
+    weighted, _ = chart_loss(logits, logits[..., :1], targets, sustain, torch.tensor([3.0]))
+    assert weighted > plain

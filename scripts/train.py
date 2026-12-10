@@ -43,6 +43,14 @@ def main():
         "with notes snapped to the nearest 16th (default: chart)",
     )
     parser.add_argument(
+        '--beat-weight',
+        type=float,
+        nargs='+',
+        default=list(train_defaults.beat_weight),
+        help='Loss weight on BEAT and EOS targets, the "no more notes this beat" choice; '
+        'above 1 penalises extra notes. One value, or four for easy medium hard expert',
+    )
+    parser.add_argument(
         '--eval-every',
         type=int,
         default=train_defaults.eval_every,
@@ -85,6 +93,7 @@ def main():
         spec_augment=args.spec_augment,
         fret_dropout=args.fret_dropout,
         beats=args.beats,
+        beat_weight=tuple(args.beat_weight),
         eval_every=args.eval_every,
         patience=args.patience,
         val_f1_songs=args.val_f1_songs,

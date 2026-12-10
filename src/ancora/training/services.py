@@ -155,7 +155,15 @@ def drop_fret_context(tokens, p):
     return torch.where(drop, frets_first.gather(1, pick), tokens)
 
 
-def batch_loss(model, batch, device, fret_dropout=0.0):
+def per_difficulty(values, device):
+    if len(values) not in (1, len(DIFFICULTIES)):
+        raise ValueError(f'need 1 or {len(DIFFICULTIES)} values, got {values}')
+    if all(v == 1.0 for v in values):
+        return None
+    return torch.tensor(values, device=device).expand(len(DIFFICULTIES)).clone()
+
+
+def batch_loss(model, batch, device, fret_dropout=0.0, beat_weight=None):
     tokens = batch['tokens'].to(device)
     inputs = tokens[:, :-1]
     if fret_dropout:
@@ -168,7 +176,11 @@ def batch_loss(model, batch, device, fret_dropout=0.0):
             batch['difficulty'].to(device),
         )
     return chart_loss(
-        token_logits, sustain_logits, tokens[:, 1:], batch['sustain'][:, :-1].to(device)
+        token_logits,
+        sustain_logits,
+        tokens[:, 1:],
+        batch['sustain'][:, :-1].to(device),
+        None if beat_weight is None else beat_weight[batch['difficulty'].to(device)],
     )
 
 
@@ -244,6 +256,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     train_loader = DataLoader(train_set, shuffle=True, **loader_kw)
     val_loader = DataLoader(val_set, **loader_kw)
     logger.info("%d train windows, %d val windows", len(train_set), len(val_set))
+    beat_weight = per_difficulty(config.beat_weight, device)
 
     model = ChartModel(model_config).to(device)
     optimizer = torch.optim.AdamW(
@@ -304,7 +317,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     stopped = False
     for epoch in range(1, config.epochs + 1):
         for i, batch in enumerate(train_loader):
-            token, sustain = batch_loss(model, batch, device, config.fret_dropout)
+            token, sustain = batch_loss(model, batch, device, config.fret_dropout, beat_weight)
             ((token + config.sustain_weight * sustain) / config.grad_accum).backward()
             token_sum += float(token.detach())
             sustain_sum += float(sustain.detach())

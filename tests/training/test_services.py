@@ -156,3 +156,20 @@ def test_training_stops_when_checks_stop_improving(tmp_path):
     )
     assert [m['step'] for m in _metrics(out)] == [1, 2]
     assert (out / 'best.pt').exists()
+
+
+def test_train_with_a_per_difficulty_beat_weight(tmp_path):
+    write_training_data(tmp_path / 'data')
+    out = tmp_path / 'run'
+    config = TrainConfig(
+        epochs=1,
+        batch_size=4,
+        warmup_steps=2,
+        beat_weight=(2.0, 1.0, 2.0, 1.0),
+        num_workers=0,
+        device='cpu',
+    )
+    train(tmp_path / 'data', out, ModelConfig(window_beats=4, **TINY), config)
+    (metrics,) = _metrics(out)
+    assert math.isfinite(metrics['train_loss'])
+    assert json.loads((out / 'config.json').read_text())['train']['beat_weight'] == [2, 1, 2, 1]

@@ -90,17 +90,27 @@ class OnsetCharter:
 class ModelCharter:
     name = 'model'
 
-    def __init__(self, checkpoint, device='', fret_temperature=FRET_TEMPERATURE):
+    def __init__(self, checkpoint, device='', fret_temperature=FRET_TEMPERATURE, note_bias=(0.0,)):
         self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
         self.model = load_model(checkpoint, self.device)
         self.encoder = ENCODERS[self.model.config.features](self.device)
         self.fret_temperature = fret_temperature
+        if len(note_bias) not in (1, len(DIFFICULTIES)):
+            raise ValueError(f'note_bias needs 1 or {len(DIFFICULTIES)} values, got {note_bias}')
+        biases = list(note_bias) * (len(DIFFICULTIES) // len(note_bias))
+        self.note_bias = dict(zip(DIFFICULTIES, biases, strict=True))
 
     def chart(self, waveform, beat_times_s, difficulty) -> ChartNotes:
         beats = np.asarray(beat_times_s, dtype=np.float64)
         features = self.encoder.encode(waveform, subdivision_times(beats))
         return chart_song(
-            self.model, features, beats, difficulty, self.device, self.fret_temperature
+            self.model,
+            features,
+            beats,
+            difficulty,
+            self.device,
+            self.fret_temperature,
+            self.note_bias[difficulty],
         )
 
 

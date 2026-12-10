@@ -21,6 +21,13 @@ def main():
     parser.add_argument('--artist', default='Unknown')
     parser.add_argument('--difficulties', nargs='+', default=list(DIFFICULTIES))
     parser.add_argument('--fret-temperature', type=float, default=FRET_TEMPERATURE)
+    parser.add_argument(
+        '--note-bias',
+        type=float,
+        nargs='+',
+        default=[0.0],
+        help='Higher writes fewer notes; one value, or four for easy medium hard expert',
+    )
     parser.add_argument('--device', default='', help='cuda or cpu (default: cuda if available)')
     args = parser.parse_args()
 
@@ -30,6 +37,7 @@ def main():
         checkpoint=args.checkpoint,
         device=args.device,
         fret_temperature=args.fret_temperature,
+        note_bias=args.note_bias,
     )
     notes = chart_audio(
         args.audio,

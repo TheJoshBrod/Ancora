@@ -118,10 +118,15 @@ class ChartModel(nn.Module):
         return self.decode(tokens, difficulty, memory, mask)
 
 
-def chart_loss(token_logits, sustain_logits, targets, sustain_targets):
-    token = nn.functional.cross_entropy(
-        token_logits.flatten(0, 1).float(), targets.flatten(), ignore_index=PAD
+def chart_loss(token_logits, sustain_logits, targets, sustain_targets, beat_weight=None):
+    losses = nn.functional.cross_entropy(
+        token_logits.flatten(0, 1).float(), targets.flatten(), ignore_index=PAD, reduction='none'
     )
+    weight = (targets != PAD).float()
+    if beat_weight is not None:
+        no_more_notes = (targets == BEAT) | (targets == EOS)
+        weight = weight * torch.where(no_more_notes, beat_weight[:, None], 1.0)
+    token = (losses * weight.flatten()).sum() / weight.sum().clamp(min=1)
     sustain_targets = sustain_targets.flatten().long()
     if not (sustain_targets >= 0).any():
         return token, token.new_zeros(())
@@ -199,7 +204,9 @@ def sample_top_p(logits, top_p):
 
 
 @torch.no_grad()
-def generate(model: ChartModel, audio, audio_mask, difficulty, n_beats, fret_temperature=0.0):
+def generate(
+    model: ChartModel, audio, audio_mask, difficulty, n_beats, fret_temperature=0.0, note_bias=0.0
+):
     memory, memory_mask = model.encode(audio, audio_mask)
     b, device = audio.shape[0], audio.device
     tokens = torch.full((b, 1), BOS, dtype=torch.long, device=device)
@@ -214,6 +221,7 @@ def generate(model: ChartModel, audio, audio_mask, difficulty, n_beats, fret_tem
         sustain[:, -1] = torch.where(last >= FRETS_OFFSET, sustain_logits[:, -1].argmax(-1), -1)
         allowed = _allowed(beats, n_beats, last_pos, after_pos, done, difficulty)
         masked = logits[:, -1].float().masked_fill(~allowed, -torch.inf)
+        masked[:, POS_OFFSET:FRETS_OFFSET] -= note_bias
         nxt = masked.argmax(-1)
         if fret_temperature:
             sampled = sample_top_p(masked / fret_temperature, FRET_TOP_P)
@@ -231,7 +239,13 @@ def generate(model: ChartModel, audio, audio_mask, difficulty, n_beats, fret_tem
 
 
 def chart_song(
-    model: ChartModel, features, beat_times_s, difficulty, device='cpu', fret_temperature=0.0
+    model: ChartModel,
+    features,
+    beat_times_s,
+    difficulty,
+    device='cpu',
+    fret_temperature=0.0,
+    note_bias=0.0,
 ):
     window = model.config.window_beats
     n_total = len(beat_times_s)
@@ -255,6 +269,7 @@ def chart_song(
             torch.full((len(batch),), DIFFICULTIES.index(difficulty), device=device),
             torch.tensor(sizes, device=device),
             fret_temperature,
+            note_bias,
         )
         for start, tok, sus in zip(batch, tokens.cpu().numpy(), sustain.cpu().numpy(), strict=True):
             notes += [(start + beat, frets, s) for beat, frets, s in detokenize(tok, sus)]

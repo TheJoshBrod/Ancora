@@ -55,6 +55,14 @@ def main():
         help='Sampling temperature for model frets; 0 picks the most likely fret',
     )
     parser.add_argument(
+        '--note-bias',
+        type=float,
+        nargs='+',
+        default=[0.0],
+        help='Subtracted from note logits; higher writes fewer notes. One value, or four for '
+        'easy medium hard expert',
+    )
+    parser.add_argument(
         '--beats',
         default='chart',
         choices=['chart', 'tracker', 'tracker16'],
@@ -73,6 +81,7 @@ def main():
             'checkpoint': args.checkpoint,
             'device': args.device,
             'fret_temperature': args.fret_temperature,
+            'note_bias': args.note_bias,
         }
         if args.charter == 'model'
         else {}
