@@ -5,7 +5,7 @@ import pytest
 import torch
 from test_factories import write_training_song
 
-from ancora.data.chart.constants import DIFFICULTIES
+from ancora.data.chart.constants import DIFFICULTIES, MAX_FRET, OPEN_BIT
 from ancora.data.tokenizer.constants import BEAT, BOS, EOS, FRETS_OFFSET, POS_OFFSET, SUBDIV
 from ancora.data.tokenizer.services import detokenize
 from ancora.model.schemas import ModelConfig
@@ -14,6 +14,7 @@ from ancora.model.services import (
     audio_window,
     chart_loss,
     generate,
+    sample_top_p,
     token_window,
 )
 
@@ -48,8 +49,18 @@ def test_audio_windows(tmp_path):
     assert torch.equal(window[0], torch.as_tensor(codes[:, 150].astype(np.int64)))
 
 
-@pytest.mark.parametrize('features', ['mel', 'encodec'])
-def test_generate_follows_the_grammar(tmp_path, features):
+def test_sample_top_p_keeps_only_the_nucleus():
+    torch.manual_seed(0)
+    logits = torch.log(torch.tensor([[0.05, 0.92, 0.03], [0.5, 0.3, 0.2]]))
+    draws = torch.stack([sample_top_p(logits, 0.9) for _ in range(500)])
+    assert (draws[:, 0] == 1).all()
+    assert set(draws[:, 1].tolist()) == {0, 1, 2}
+
+
+@pytest.mark.parametrize(
+    ('features', 'fret_temperature'), [('mel', 0.0), ('encodec', 0.0), ('mel', 1.0)]
+)
+def test_generate_follows_the_grammar(tmp_path, features, fret_temperature):
     beats, _, _, mel, codes = _song(tmp_path)
     torch.manual_seed(0)
     model = ChartModel(ModelConfig(features=features, window_beats=4, **TINY)).eval()
@@ -59,8 +70,11 @@ def test_generate_follows_the_grammar(tmp_path, features):
     mask = torch.nn.utils.rnn.pad_sequence(
         [w[1] for w in windows], batch_first=True, padding_value=True
     )
-    tokens, sustain = generate(model, audio, mask, torch.tensor([1, 3]), torch.tensor([4, 3]))
-    for row, sus, n_beats in zip(tokens.tolist(), sustain.tolist(), (4, 3), strict=True):
+    tokens, sustain = generate(
+        model, audio, mask, torch.tensor([0, 3]), torch.tensor([4, 3]), fret_temperature
+    )
+    rows = zip(tokens.tolist(), sustain.tolist(), (4, 3), ('easy', 'expert'), strict=True)
+    for row, sus, n_beats, difficulty in rows:
         row = row[: row.index(EOS) + 1]
         assert row[0] == BOS and row.count(BEAT) == n_beats and row[1] == BEAT
         last_pos = -1
@@ -73,6 +87,8 @@ def test_generate_follows_the_grammar(tmp_path, features):
                 assert tok - POS_OFFSET > last_pos
                 last_pos = tok - POS_OFFSET
         assert all(s >= 0 for t, s in zip(row, sus, strict=False) if t >= FRETS_OFFSET)
+        lane_masks = [(t - FRETS_OFFSET + 1) & ~OPEN_BIT for t in row if t >= FRETS_OFFSET]
+        assert all(m < 1 << MAX_FRET[difficulty] + 1 for m in lane_masks)
 
 
 def test_model_memorizes_one_window(tmp_path):

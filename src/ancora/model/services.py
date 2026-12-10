@@ -4,7 +4,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from ancora.data.chart.constants import DIFFICULTIES
+from ancora.data.chart.constants import DIFFICULTIES, MAX_FRET, OPEN_BIT
 from ancora.data.tokenizer.constants import (
     BEAT,
     BOS,
@@ -20,6 +20,7 @@ from ancora.model.constants import (
     ENCODEC_BINS,
     ENCODEC_CODEBOOKS,
     ENCODEC_FPS,
+    FRET_TOP_P,
     GENERATE_BATCH,
     MEL_BINS,
     MEL_PATCH,
@@ -170,7 +171,13 @@ def token_window(tokens, sustain, start_beat, n_beats):
     return seq, sus
 
 
-def _allowed(beats, n_beats, last_pos, after_pos, done):
+def _frets_in_range(difficulty):
+    lanes = torch.arange(1, VOCAB_SIZE - FRETS_OFFSET + 1, device=difficulty.device) & ~OPEN_BIT
+    limits = torch.tensor([1 << MAX_FRET[d] + 1 for d in DIFFICULTIES], device=difficulty.device)
+    return lanes[None] < limits[difficulty][:, None]
+
+
+def _allowed(beats, n_beats, last_pos, after_pos, done, difficulty):
     b = len(beats)
     allowed = torch.zeros(b, VOCAB_SIZE, dtype=torch.bool, device=beats.device)
     free = ~after_pos & ~done
@@ -181,12 +188,18 @@ def _allowed(beats, n_beats, last_pos, after_pos, done):
     allowed[:, POS_OFFSET:FRETS_OFFSET] = (free & (beats >= 1))[:, None] & (
         positions[None] > last_pos[:, None]
     )
-    allowed[:, FRETS_OFFSET:] = (after_pos & ~done)[:, None]
+    allowed[:, FRETS_OFFSET:] = (after_pos & ~done)[:, None] & _frets_in_range(difficulty)
     return allowed
 
 
+def sample_top_p(logits, top_p):
+    probs, order = logits.softmax(-1).sort(-1, descending=True)
+    nucleus = probs.cumsum(-1) - probs < top_p
+    return order.gather(-1, torch.multinomial(probs * nucleus, 1)).squeeze(-1)
+
+
 @torch.no_grad()
-def generate(model: ChartModel, audio, audio_mask, difficulty, n_beats):
+def generate(model: ChartModel, audio, audio_mask, difficulty, n_beats, fret_temperature=0.0):
     memory, memory_mask = model.encode(audio, audio_mask)
     b, device = audio.shape[0], audio.device
     tokens = torch.full((b, 1), BOS, dtype=torch.long, device=device)
@@ -199,8 +212,12 @@ def generate(model: ChartModel, audio, audio_mask, difficulty, n_beats):
         logits, sustain_logits = model.decode(tokens, difficulty, memory, memory_mask)
         last = tokens[:, -1]
         sustain[:, -1] = torch.where(last >= FRETS_OFFSET, sustain_logits[:, -1].argmax(-1), -1)
-        allowed = _allowed(beats, n_beats, last_pos, after_pos, done)
-        nxt = logits[:, -1].float().masked_fill(~allowed, -torch.inf).argmax(-1)
+        allowed = _allowed(beats, n_beats, last_pos, after_pos, done, difficulty)
+        masked = logits[:, -1].float().masked_fill(~allowed, -torch.inf)
+        nxt = masked.argmax(-1)
+        if fret_temperature:
+            sampled = sample_top_p(masked / fret_temperature, FRET_TOP_P)
+            nxt = torch.where(after_pos, sampled, nxt)
         live = ~done
         is_beat, is_eos = live & (nxt == BEAT), live & (nxt == EOS)
         is_pos = live & (nxt >= POS_OFFSET) & (nxt < FRETS_OFFSET)
@@ -213,7 +230,9 @@ def generate(model: ChartModel, audio, audio_mask, difficulty, n_beats):
     return tokens, sustain
 
 
-def chart_song(model: ChartModel, features, beat_times_s, difficulty, device='cpu'):
+def chart_song(
+    model: ChartModel, features, beat_times_s, difficulty, device='cpu', fret_temperature=0.0
+):
     window = model.config.window_beats
     n_total = len(beat_times_s)
     starts = list(range(0, n_total, window))
@@ -235,6 +254,7 @@ def chart_song(model: ChartModel, features, beat_times_s, difficulty, device='cp
             mask.to(device),
             torch.full((len(batch),), DIFFICULTIES.index(difficulty), device=device),
             torch.tensor(sizes, device=device),
+            fret_temperature,
         )
         for start, tok, sus in zip(batch, tokens.cpu().numpy(), sustain.cpu().numpy(), strict=True):
             notes += [(start + beat, frets, s) for beat, frets, s in detokenize(tok, sus)]

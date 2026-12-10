@@ -30,6 +30,12 @@ def main():
         '--spec-augment', action='store_true', help='Mask and rescale mel windows while training'
     )
     parser.add_argument(
+        '--fret-dropout',
+        type=float,
+        default=train_defaults.fret_dropout,
+        help='Chance of hiding each earlier fret token from the decoder while training',
+    )
+    parser.add_argument(
         '--eval-every',
         type=int,
         default=train_defaults.eval_every,
@@ -70,6 +76,7 @@ def main():
         grad_accum=args.grad_accum,
         lane_shift_p=args.lane_shift_p,
         spec_augment=args.spec_augment,
+        fret_dropout=args.fret_dropout,
         eval_every=args.eval_every,
         patience=args.patience,
         val_f1_songs=args.val_f1_songs,

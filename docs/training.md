@@ -19,6 +19,10 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
 - `--dropout` (default 0.1), `--weight-decay` (default 0.01): regularization.
 - `--spec-augment`: while training, mask up to 2 spans of 1 beat and 2 bands of 8 mel bins
   in each window, and change its gain by up to ±6 dB. Mel only.
+- `--fret-dropout` (default 0.5): while training, swap each earlier fret token the decoder sees
+  for a random fret from the same window with this chance. Targets are unchanged, so the
+  decoder has to take lanes from the audio instead of continuing the chart's pattern.
+  0 turns it off.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
 - `--patience` (default 3): stop after this many validation checks without improvement.
   0 never stops early.
@@ -39,7 +43,7 @@ Under `--out`:
 ```
 config.json     model and training settings
 metrics.jsonl   one line per check: epoch, step, train token/sustain loss, val loss,
-                val F1 and lane accuracy, learning rate
+                val F1, lane and contour accuracy, learning rate
 last.pt         checkpoint at the latest check
 best.pt         checkpoint with the best val F1 (or lowest val loss)
 ```
@@ -56,8 +60,12 @@ best.pt         checkpoint with the best val F1 (or lowest val loss)
   sustain class at each `FRETS` token.
 - **Augmentation:** with probability `--lane-shift-p`, a training window's frets move one
   lane up or down when every note stays in range (Easy within G-Y, Medium within G-B).
-- **Generation:** greedy, constrained to valid sequences: `FRETS` only after `POS`,
-  positions rising within a beat, and exactly the window's number of beats.
+- **Generation:** constrained to valid sequences: `FRETS` only after `POS`, positions rising
+  within a beat, exactly the window's number of beats, and no lanes past the difficulty's
+  highest (Easy up to yellow, Medium up to blue). Timing tokens are greedy. Frets
+  are greedy during training checks; the model charter samples them at temperature 0.8
+  from the most likely frets covering 90% of the probability, since greedy frets pile onto
+  one lane.
 
 ## Using a checkpoint
 

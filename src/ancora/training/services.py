@@ -9,8 +9,8 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
-from ancora.data.chart.constants import DIFFICULTIES
-from ancora.data.tokenizer.constants import BEAT, PAD, SUBDIV
+from ancora.data.chart.constants import DIFFICULTIES, MAX_FRET
+from ancora.data.tokenizer.constants import BEAT, FRETS_OFFSET, PAD, SUBDIV
 from ancora.data.tokenizer.services import detokenize, lane_shift, times_from_beat_positions
 from ancora.eval.services import score_chart
 from ancora.model.constants import FEATURE_FILES
@@ -24,7 +24,6 @@ from ancora.model.services import (
     token_window,
 )
 from ancora.training.constants import (
-    MAX_FRET,
     SPEC_FREQ_MASK_BINS,
     SPEC_FREQ_MASKS,
     SPEC_MAX_GAIN_DB,
@@ -127,13 +126,24 @@ def warmup_cosine(step, warmup, total):
     return 0.5 * (1 + math.cos(math.pi * min(progress, 1.0)))
 
 
-def batch_loss(model, batch, device):
+def drop_fret_context(tokens, p):
+    is_fret = tokens >= FRETS_OFFSET
+    drop = is_fret & (torch.rand(tokens.shape, device=tokens.device) < p)
+    frets_first = tokens.gather(1, torch.sort((~is_fret).int(), dim=1, stable=True).indices)
+    pick = (torch.rand(tokens.shape, device=tokens.device) * is_fret.sum(1, keepdim=True)).long()
+    return torch.where(drop, frets_first.gather(1, pick), tokens)
+
+
+def batch_loss(model, batch, device, fret_dropout=0.0):
     tokens = batch['tokens'].to(device)
+    inputs = tokens[:, :-1]
+    if fret_dropout:
+        inputs = drop_fret_context(inputs, fret_dropout)
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == 'cuda'):
         token_logits, sustain_logits = model(
             batch['audio'].to(device),
             batch['audio_mask'].to(device),
-            tokens[:, :-1],
+            inputs,
             batch['difficulty'].to(device),
         )
     return chart_loss(
@@ -184,6 +194,7 @@ def chart_quality(model, data_dir, song_ids, device):
     return {
         'val_f1': float(np.mean([r['f1'] for r in rows])),
         'val_lane_accuracy': float(np.mean([r['lane_accuracy'] for r in rows])),
+        'val_contour_accuracy': float(np.mean([r['contour_accuracy'] for r in rows])),
     }
 
 
@@ -272,7 +283,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     stopped = False
     for epoch in range(1, config.epochs + 1):
         for i, batch in enumerate(train_loader):
-            token, sustain = batch_loss(model, batch, device)
+            token, sustain = batch_loss(model, batch, device, config.fret_dropout)
             ((token + config.sustain_weight * sustain) / config.grad_accum).backward()
             token_sum += float(token.detach())
             sustain_sum += float(sustain.detach())
