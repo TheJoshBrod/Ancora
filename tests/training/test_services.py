@@ -14,6 +14,7 @@ from ancora.training.services import (
     WindowDataset,
     collate,
     drop_fret_context,
+    roll_audio,
     spec_augment,
     train,
 )
@@ -113,6 +114,7 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
     lines = _metrics(out)
     assert [m['epoch'] for m in lines] == [1, 2]
     assert all(math.isfinite(m['train_loss']) and math.isfinite(m['val_loss']) for m in lines)
+    assert all(math.isfinite(m['val_loss_shuffled_audio']) for m in lines)
     assert all(0.0 <= m['val_f1'] <= 1.0 for m in lines)
     assert (out / 'last.pt').exists() and best == out / 'best.pt'
     assert load_model(best).config.features == features
@@ -192,3 +194,15 @@ def test_train_logs_test_loss_every_other_check(tmp_path):
     lines = _metrics(out)
     assert ['test_loss' in m for m in lines] == [False, True, False, True]
     assert all(math.isfinite(m['test_loss']) for m in lines if 'test_loss' in m)
+
+
+def test_roll_audio_gives_each_window_another_windows_audio():
+    batch = {
+        'audio': torch.arange(3.0)[:, None, None].expand(3, 2, 2),
+        'audio_mask': torch.tensor([[False, False], [False, True], [False, False]]),
+        'tokens': torch.arange(3)[:, None],
+    }
+    rolled = roll_audio(batch)
+    assert rolled['audio'][:, 0, 0].tolist() == [2.0, 0.0, 1.0]
+    assert rolled['audio_mask'][2].tolist() == [False, True]
+    assert torch.equal(rolled['tokens'], batch['tokens'])

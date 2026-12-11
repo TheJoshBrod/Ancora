@@ -185,10 +185,18 @@ def batch_loss(model, batch, device, fret_dropout=0.0, beat_weight=None):
     )
 
 
+def roll_audio(batch):
+    return {
+        **batch,
+        'audio': batch['audio'].roll(1, 0),
+        'audio_mask': batch['audio_mask'].roll(1, 0),
+    }
+
+
 @torch.no_grad()
-def validation_loss(model, loader, device, sustain_weight):
+def validation_loss(model, loader, device, sustain_weight, shuffle_audio=False):
     model.eval()
-    totals = [batch_loss(model, b, device) for b in loader]
+    totals = [batch_loss(model, roll_audio(b) if shuffle_audio else b, device) for b in loader]
     model.train()
     if not totals:
         return None
@@ -268,6 +276,9 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     train_loader = DataLoader(train_set, shuffle=True, **loader_kw)
     val_loader = DataLoader(val_set, **loader_kw)
     test_loader = DataLoader(test_set, **loader_kw)
+    shuffled_val_loader = DataLoader(
+        val_set, shuffle=True, generator=torch.Generator().manual_seed(config.seed), **loader_kw
+    )
     logger.info("%d train windows, %d val windows", len(train_set), len(val_set))
     beat_weight = per_difficulty(config.beat_weight, device)
 
@@ -296,6 +307,9 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
         n_checks += 1
         train_loss = (token_sum + config.sustain_weight * sustain_sum) / n
         val_loss = validation_loss(model, val_loader, device, config.sustain_weight)
+        shuffled_loss = validation_loss(
+            model, shuffled_val_loader, device, config.sustain_weight, shuffle_audio=True
+        )
         test_loss = (
             validation_loss(model, test_loader, device, config.sustain_weight)
             if n_checks % TEST_LOSS_EVERY_CHECKS == 0
@@ -309,6 +323,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
             'train_sustain_loss': sustain_sum / n,
             'train_loss': train_loss,
             'val_loss': val_loss,
+            'val_loss_shuffled_audio': shuffled_loss,
             **({} if test_loss is None else {'test_loss': test_loss}),
             **quality,
             'lr': scheduler.get_last_lr()[0],
@@ -317,11 +332,14 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
         with (out_dir / 'metrics.jsonl').open('a') as f:
             f.write(json.dumps(metrics) + '\n')
         logger.info(
-            "epoch %d  step %d  train %.4f  val %s  test %s  f1 %s  vs grid %s",
+            "epoch %d  step %d  train %.4f  val %s  audio gap %s  test %s  f1 %s  vs grid %s",
             epoch,
             step,
             train_loss,
             'n/a' if val_loss is None else f'{val_loss:.4f}',
+            'n/a'
+            if val_loss is None or shuffled_loss is None
+            else f'{shuffled_loss - val_loss:+.4f}',
             '-' if test_loss is None else f'{test_loss:.4f}',
             f"{quality['val_f1']:.4f}" if quality else 'n/a',
             f"{quality['val_f1_over_grid']:+.4f}" if quality else 'n/a',
