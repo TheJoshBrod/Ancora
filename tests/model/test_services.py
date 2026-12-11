@@ -23,6 +23,7 @@ from ancora.model.services import (
     chart_loss,
     generate,
     sample_top_p,
+    token_times,
     token_window,
 )
 
@@ -99,10 +100,32 @@ def test_generate_follows_the_grammar(tmp_path, features, fret_temperature):
         assert all(m < 1 << MAX_FRET[difficulty] + 1 for m in lane_masks)
 
 
-def test_model_memorizes_one_window(tmp_path):
+def test_token_times_count_beats_and_positions():
+    tokens = torch.tensor(
+        [
+            [
+                BOS,
+                BEAT,
+                POS_OFFSET + 12,
+                FRETS_OFFSET + 1,
+                BEAT,
+                BEAT,
+                POS_OFFSET,
+                FRETS_OFFSET + 2,
+                EOS,
+            ]
+        ]
+    )
+    assert token_times(tokens).tolist() == [
+        [0, 0, 12, 12, SUBDIV, 2 * SUBDIV, 2 * SUBDIV, 2 * SUBDIV, 3 * SUBDIV]
+    ]
+
+
+@pytest.mark.parametrize('time_embed', [False, True])
+def test_model_memorizes_one_window(tmp_path, time_embed):
     beats, tokens, sustain, mel, _ = _song(tmp_path)
     torch.manual_seed(0)
-    model = ChartModel(ModelConfig(window_beats=4, dropout=0.0, **TINY))
+    model = ChartModel(ModelConfig(window_beats=4, dropout=0.0, time_embed=time_embed, **TINY))
     audio, mask = (x[None] for x in audio_window(mel, 'mel', beats, 0, 4))
     seq, sus = (torch.as_tensor(x)[None] for x in token_window(tokens, sustain, 0, 4))
     difficulty = torch.tensor([DIFFICULTIES.index('medium')])

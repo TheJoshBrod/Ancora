@@ -29,13 +29,25 @@ from ancora.model.constants import (
 from ancora.model.schemas import ModelConfig
 
 
-def sinusoid(n, d, device):
-    pos = torch.arange(n, device=device, dtype=torch.float32)[:, None]
-    angle = pos / 10000 ** (torch.arange(0, d, 2, device=device, dtype=torch.float32) / d)
-    out = torch.zeros(n, d, device=device)
-    out[:, 0::2] = torch.sin(angle)
-    out[:, 1::2] = torch.cos(angle)
+def sinusoid_at(positions, d):
+    freqs = 10000 ** (torch.arange(0, d, 2, device=positions.device, dtype=torch.float32) / d)
+    angle = positions.float()[..., None] / freqs
+    out = torch.zeros(*positions.shape, d, device=positions.device)
+    out[..., 0::2] = torch.sin(angle)
+    out[..., 1::2] = torch.cos(angle)
     return out
+
+
+def sinusoid(n, d, device):
+    return sinusoid_at(torch.arange(n, device=device), d)
+
+
+def token_times(tokens):
+    beat = (torch.cumsum(tokens == BEAT, 1) - 1).clamp(min=0) + (tokens == EOS).long()
+    is_pos = (tokens >= POS_OFFSET) & (tokens < FRETS_OFFSET)
+    offset = torch.where(is_pos, tokens - POS_OFFSET, 0)
+    offset[:, 1:] = torch.where(tokens[:, 1:] >= FRETS_OFFSET, offset[:, :-1], offset[:, 1:])
+    return beat * SUBDIV + offset
 
 
 class MelFrontend(nn.Module):
@@ -64,6 +76,8 @@ class CodecFrontend(nn.Module):
 class ChartModel(nn.Module):
     def __init__(self, config: ModelConfig):
         super().__init__()
+        if config.time_embed and config.features != 'mel':
+            raise ValueError('time_embed needs beat-synced mel features')
         self.config = config
         d = config.d_model
         self.frontend = MelFrontend(d) if config.features == 'mel' else CodecFrontend(d)
@@ -101,6 +115,8 @@ class ChartModel(nn.Module):
             + self.difficulty_embed(difficulty)[:, None]
             + sinusoid(n, self.config.d_model, tokens.device)
         )
+        if self.config.time_embed:
+            x = x + sinusoid_at(token_times(tokens) / MEL_PATCH, self.config.d_model)
         causal = torch.triu(torch.ones(n, n, dtype=torch.bool, device=tokens.device), 1)
         h = self.decoder(
             x,

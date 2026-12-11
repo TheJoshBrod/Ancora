@@ -20,6 +20,11 @@ def main():
     parser.add_argument('--d-model', type=int, default=model_defaults.d_model)
     parser.add_argument('--layers', type=int, default=model_defaults.encoder_layers)
     parser.add_argument('--dropout', type=float, default=model_defaults.dropout)
+    parser.add_argument(
+        '--time-embed',
+        action='store_true',
+        help='Give each chart token its time in the window, on the same scale as the audio',
+    )
     parser.add_argument('--epochs', type=int, default=train_defaults.epochs)
     parser.add_argument('--batch-size', type=int, default=train_defaults.batch_size)
     parser.add_argument('--lr', type=float, default=train_defaults.lr)
@@ -82,6 +87,7 @@ def main():
         decoder_layers=args.layers,
         ff_dim=4 * args.d_model,
         dropout=args.dropout,
+        time_embed=args.time_embed,
     )
     train_config = TrainConfig(
         epochs=args.epochs,

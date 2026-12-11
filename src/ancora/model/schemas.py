@@ -13,3 +13,4 @@ class ModelConfig:
     decoder_layers: int = 4
     ff_dim: int = 1024
     dropout: float = 0.1
+    time_embed: bool = False
