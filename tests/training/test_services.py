@@ -117,6 +117,7 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
     assert all(math.isfinite(m['val_audio_gap']) for m in lines)
     assert all(0.0 <= m['val_f1'] <= 1.0 for m in lines)
     assert (out / 'last.pt').exists() and best == out / 'best.pt'
+    assert (out / 'best_gap.pt').exists()
     assert load_model(best).config.features == features
 
 

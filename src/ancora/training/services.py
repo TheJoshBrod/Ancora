@@ -311,11 +311,11 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     rng = np.random.default_rng(config.seed)
     f1_songs = sorted(rng.choice(split['val'], size=n_f1, replace=False)) if n_f1 else []
 
-    best, since_best, step, n_checks = -math.inf, 0, 0, 0
+    best, best_gap, since_best, step, n_checks = -math.inf, -math.inf, 0, 0, 0
     token_sum, sustain_sum, n_batches = 0.0, 0.0, 0
 
     def check(epoch):
-        nonlocal best, since_best, token_sum, sustain_sum, n_batches, n_checks
+        nonlocal best, best_gap, since_best, token_sum, sustain_sum, n_batches, n_checks
         n = max(1, n_batches)
         n_checks += 1
         train_loss = (token_sum + config.sustain_weight * sustain_sum) / n
@@ -354,6 +354,9 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
             f"{quality['val_f1_over_grid']:+.4f}" if quality else 'n/a',
         )
         save_model(model, out_dir / 'last.pt', **metrics)
+        if gap is not None and gap > best_gap:
+            best_gap = gap
+            save_model(model, out_dir / 'best_gap.pt', **metrics)
         loss = train_loss if val_loss is None else val_loss
         score = quality['val_f1_over_grid'] if quality else -loss
         if score > best:

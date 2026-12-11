@@ -41,6 +41,7 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
   when every window gets another window's audio, scored on the same shuffled batches so only the
   audio differs. Near zero means the decoder ignores the audio; it should grow as the model learns
   to listen (audio2chart, arXiv:2511.03337, App. C). It costs two more passes over the val windows.
+  The check with the largest gap is also saved as `best_gap.pt`.
   Every second check also logs the loss on the test split (`test_loss` in `metrics.jsonl`) to
   watch that val and test agree. It is never used to pick `best.pt` or to stop.
 - `--patience` (default 3): stop after this many validation checks without improvement.
