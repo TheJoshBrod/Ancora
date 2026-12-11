@@ -173,3 +173,22 @@ def test_train_with_a_per_difficulty_beat_weight(tmp_path):
     (metrics,) = _metrics(out)
     assert math.isfinite(metrics['train_loss'])
     assert json.loads((out / 'config.json').read_text())['train']['beat_weight'] == [2, 1, 2, 1]
+
+
+def test_train_logs_test_loss_every_other_check(tmp_path):
+    data = tmp_path / 'data'
+    write_training_data(data)
+    split = json.loads((data / 'dataset_split.json').read_text())
+    (data / 'dataset_split.json').write_text(json.dumps({**split, 'test': split['val']}))
+    out = tmp_path / 'run'
+    train(
+        data,
+        out,
+        ModelConfig(window_beats=4, **TINY),
+        TrainConfig(
+            epochs=4, batch_size=4, warmup_steps=2, patience=0, num_workers=0, device='cpu'
+        ),
+    )
+    lines = _metrics(out)
+    assert ['test_loss' in m for m in lines] == [False, True, False, True]
+    assert all(math.isfinite(m['test_loss']) for m in lines if 'test_loss' in m)

@@ -30,6 +30,7 @@ from ancora.training.constants import (
     SPEC_MAX_GAIN_DB,
     SPEC_TIME_MASK_BEATS,
     SPEC_TIME_MASKS,
+    TEST_LOSS_EVERY_CHECKS,
 )
 from ancora.training.schemas import TrainConfig
 
@@ -253,8 +254,11 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
         config.spec_augment,
         config.beats,
     )
-    val_set = WindowDataset(
-        data_dir, split['val'], model_config.features, window, False, beats=config.beats
+    val_set, test_set = (
+        WindowDataset(
+            data_dir, split.get(name, []), model_config.features, window, False, beats=config.beats
+        )
+        for name in ('val', 'test')
     )
     loader_kw = {
         'batch_size': config.batch_size,
@@ -263,6 +267,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     }
     train_loader = DataLoader(train_set, shuffle=True, **loader_kw)
     val_loader = DataLoader(val_set, **loader_kw)
+    test_loader = DataLoader(test_set, **loader_kw)
     logger.info("%d train windows, %d val windows", len(train_set), len(val_set))
     beat_weight = per_difficulty(config.beat_weight, device)
 
@@ -282,14 +287,20 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
     rng = np.random.default_rng(config.seed)
     f1_songs = sorted(rng.choice(split['val'], size=n_f1, replace=False)) if n_f1 else []
 
-    best, since_best, step = -math.inf, 0, 0
+    best, since_best, step, n_checks = -math.inf, 0, 0, 0
     token_sum, sustain_sum, n_batches = 0.0, 0.0, 0
 
     def check(epoch):
-        nonlocal best, since_best, token_sum, sustain_sum, n_batches
+        nonlocal best, since_best, token_sum, sustain_sum, n_batches, n_checks
         n = max(1, n_batches)
+        n_checks += 1
         train_loss = (token_sum + config.sustain_weight * sustain_sum) / n
         val_loss = validation_loss(model, val_loader, device, config.sustain_weight)
+        test_loss = (
+            validation_loss(model, test_loader, device, config.sustain_weight)
+            if n_checks % TEST_LOSS_EVERY_CHECKS == 0
+            else None
+        )
         quality = chart_quality(model, data_dir, f1_songs, device, config.beats)
         metrics = {
             'epoch': epoch,
@@ -298,6 +309,7 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
             'train_sustain_loss': sustain_sum / n,
             'train_loss': train_loss,
             'val_loss': val_loss,
+            **({} if test_loss is None else {'test_loss': test_loss}),
             **quality,
             'lr': scheduler.get_last_lr()[0],
         }
@@ -305,11 +317,12 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
         with (out_dir / 'metrics.jsonl').open('a') as f:
             f.write(json.dumps(metrics) + '\n')
         logger.info(
-            "epoch %d  step %d  train %.4f  val %s  f1 %s  vs grid %s",
+            "epoch %d  step %d  train %.4f  val %s  test %s  f1 %s  vs grid %s",
             epoch,
             step,
             train_loss,
             'n/a' if val_loss is None else f'{val_loss:.4f}',
+            '-' if test_loss is None else f'{test_loss:.4f}',
             f"{quality['val_f1']:.4f}" if quality else 'n/a',
             f"{quality['val_f1_over_grid']:+.4f}" if quality else 'n/a',
         )

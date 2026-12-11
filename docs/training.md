@@ -34,6 +34,8 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
   input, on the same scale as the audio positions, so the decoder knows where in the audio it
   is. Mel only.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
+  Every second check also logs the loss on the test split (`test_loss` in `metrics.jsonl`) to
+  watch that val and test agree. It is never used to pick `best.pt` or to stop.
 - `--patience` (default 3): stop after this many validation checks without improvement.
   0 never stops early.
 - `--val-f1-songs` (default 50): at each check, chart this many val songs from their saved
