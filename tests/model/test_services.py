@@ -20,6 +20,7 @@ from ancora.model.schemas import ModelConfig
 from ancora.model.services import (
     ChartModel,
     audio_window,
+    beat_distance_bias,
     chart_loss,
     generate,
     sample_top_p,
@@ -128,11 +129,15 @@ def test_token_times_count_beats_and_positions():
     ]
 
 
-@pytest.mark.parametrize('time_embed', [False, True])
-def test_model_memorizes_one_window(tmp_path, time_embed):
+@pytest.mark.parametrize(
+    ('time_embed', 'beat_bias'), [(False, False), (True, False), (False, True)]
+)
+def test_model_memorizes_one_window(tmp_path, time_embed, beat_bias):
     beats, tokens, sustain, mel, _ = _song(tmp_path)
     torch.manual_seed(0)
-    model = ChartModel(ModelConfig(window_beats=4, dropout=0.0, time_embed=time_embed, **TINY))
+    model = ChartModel(
+        ModelConfig(window_beats=4, dropout=0.0, time_embed=time_embed, beat_bias=beat_bias, **TINY)
+    )
     audio, mask = (x[None] for x in audio_window(mel, 'mel', beats, 0, 4))
     seq, sus = (torch.as_tensor(x)[None] for x in token_window(tokens, sustain, 0, 4))
     difficulty = torch.tensor([DIFFICULTIES.index('medium')])
@@ -174,3 +179,13 @@ def test_beat_weight_raises_the_cost_of_missing_a_beat():
     plain, _ = chart_loss(logits, logits[..., :1], targets, sustain)
     weighted, _ = chart_loss(logits, logits[..., :1], targets, sustain, torch.tensor([3.0]))
     assert weighted > plain
+
+
+def test_beat_distance_bias_favours_nearby_audio_and_hides_padding():
+    token_slices = torch.tensor([[0.0, 12.0]])
+    memory_mask = torch.tensor([[False] * 24 + [True] * 2])
+    bias = beat_distance_bias(token_slices, memory_mask, n_heads=2)
+    assert bias.shape == (2, 2, 26)
+    assert bias[0, 1, 12] == 0 and bias[0, 1, 0] == -1 and bias[0, 0, 23] < bias[0, 0, 1]
+    assert (bias[1, :, :24] == 0).all()
+    assert torch.isinf(bias[:, :, 24:]).all()

@@ -51,6 +51,16 @@ def token_times(tokens):
     return beat * SUBDIV + offset
 
 
+def beat_distance_bias(token_slices, memory_mask, n_heads):
+    slices_per_beat = SUBDIV / MEL_PATCH
+    audio_slices = torch.arange(memory_mask.shape[1], device=memory_mask.device)
+    beats_away = (token_slices[:, :, None] - audio_slices[None, None]).abs() / slices_per_beat
+    slopes = torch.tensor([2.0**-h for h in range(n_heads - 1)] + [0.0], device=memory_mask.device)
+    bias = -slopes[None, :, None, None] * beats_away[:, None]
+    bias = bias.masked_fill(memory_mask[:, None, None], -torch.inf)
+    return bias.flatten(0, 1)
+
+
 class MelFrontend(nn.Module):
     def __init__(self, d_model):
         super().__init__()
@@ -77,8 +87,8 @@ class CodecFrontend(nn.Module):
 class ChartModel(nn.Module):
     def __init__(self, config: ModelConfig):
         super().__init__()
-        if config.time_embed and config.features != 'mel':
-            raise ValueError('time_embed needs beat-synced mel features')
+        if (config.time_embed or config.beat_bias) and config.features != 'mel':
+            raise ValueError('time_embed and beat_bias need beat-synced mel features')
         self.config = config
         d = config.d_model
         self.frontend = MelFrontend(d) if config.features == 'mel' else CodecFrontend(d)
@@ -116,16 +126,23 @@ class ChartModel(nn.Module):
             + self.difficulty_embed(difficulty)[:, None]
             + sinusoid(n, self.config.d_model, tokens.device)
         )
+        token_slices = token_times(tokens) / MEL_PATCH
         if self.config.time_embed:
-            x = x + sinusoid_at(token_times(tokens) / MEL_PATCH, self.config.d_model)
+            x = x + sinusoid_at(token_slices, self.config.d_model)
         causal = torch.triu(torch.ones(n, n, dtype=torch.bool, device=tokens.device), 1)
+        if self.config.beat_bias:
+            attend = {
+                'memory_mask': beat_distance_bias(token_slices, memory_mask, self.config.n_heads)
+            }
+        else:
+            attend = {'memory_key_padding_mask': memory_mask}
         h = self.decoder(
             x,
             memory,
             tgt_mask=causal,
             tgt_is_causal=True,
             tgt_key_padding_mask=tokens == PAD,
-            memory_key_padding_mask=memory_mask,
+            **attend,
         )
         h = self.norm(h)
         return self.token_head(h), self.sustain_head(h)

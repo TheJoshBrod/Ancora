@@ -33,6 +33,9 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
 - `--time-embed`: add each chart token's musical time (beat x 48 + position) to the decoder
   input, on the same scale as the audio positions, so the decoder knows where in the audio it
   is. Mel only.
+- `--beat-bias`: subtract from each decoder head's attention to the audio a penalty that grows
+  with the beats between the chart token and the audio, at 1, 1/2, 1/4 ... per beat, with
+  the last head unbiased (like CloneCharter's beat-distance bias, or ALiBi). Mel only.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
   Each check also logs `val_audio_gap` (`audio gap` in the log line): how much the val loss rises
   when every window gets another window's audio, scored on the same shuffled batches so only the

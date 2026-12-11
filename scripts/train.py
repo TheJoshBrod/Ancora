@@ -25,6 +25,11 @@ def main():
         action='store_true',
         help='Give each chart token its time in the window, on the same scale as the audio',
     )
+    parser.add_argument(
+        '--beat-bias',
+        action='store_true',
+        help="Bias the decoder's attention toward the audio near each chart token's beat",
+    )
     parser.add_argument('--epochs', type=int, default=train_defaults.epochs)
     parser.add_argument('--batch-size', type=int, default=train_defaults.batch_size)
     parser.add_argument('--lr', type=float, default=train_defaults.lr)
@@ -88,6 +93,7 @@ def main():
         ff_dim=4 * args.d_model,
         dropout=args.dropout,
         time_embed=args.time_embed,
+        beat_bias=args.beat_bias,
     )
     train_config = TrainConfig(
         epochs=args.epochs,

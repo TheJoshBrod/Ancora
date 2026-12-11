@@ -14,3 +14,4 @@ class ModelConfig:
     ff_dim: int = 1024
     dropout: float = 0.1
     time_embed: bool = False
+    beat_bias: bool = False
