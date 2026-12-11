@@ -90,11 +90,19 @@ class OnsetCharter:
 class ModelCharter:
     name = 'model'
 
-    def __init__(self, checkpoint, device='', fret_temperature=FRET_TEMPERATURE, note_bias=(0.0,)):
+    def __init__(
+        self,
+        checkpoint,
+        device='',
+        fret_temperature=FRET_TEMPERATURE,
+        note_bias=(0.0,),
+        timing_temperature=0.0,
+    ):
         self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
         self.model = load_model(checkpoint, self.device)
         self.encoder = ENCODERS[self.model.config.features](self.device)
         self.fret_temperature = fret_temperature
+        self.timing_temperature = timing_temperature
         if len(note_bias) not in (1, len(DIFFICULTIES)):
             raise ValueError(f'note_bias needs 1 or {len(DIFFICULTIES)} values, got {note_bias}')
         biases = list(note_bias) * (len(DIFFICULTIES) // len(note_bias))
@@ -111,6 +119,7 @@ class ModelCharter:
             self.device,
             self.fret_temperature,
             self.note_bias[difficulty],
+            self.timing_temperature,
         )
 
 

@@ -67,9 +67,10 @@ def test_sample_top_p_keeps_only_the_nucleus():
 
 
 @pytest.mark.parametrize(
-    ('features', 'fret_temperature'), [('mel', 0.0), ('encodec', 0.0), ('mel', 1.0)]
+    ('features', 'fret_temperature', 'timing_temperature'),
+    [('mel', 0.0, 0.0), ('encodec', 0.0, 0.0), ('mel', 1.0, 0.0), ('mel', 1.0, 1.0)],
 )
-def test_generate_follows_the_grammar(tmp_path, features, fret_temperature):
+def test_generate_follows_the_grammar(tmp_path, features, fret_temperature, timing_temperature):
     beats, _, _, mel, codes = _song(tmp_path)
     torch.manual_seed(0)
     model = ChartModel(ModelConfig(features=features, window_beats=4, **TINY)).eval()
@@ -80,7 +81,13 @@ def test_generate_follows_the_grammar(tmp_path, features, fret_temperature):
         [w[1] for w in windows], batch_first=True, padding_value=True
     )
     tokens, sustain = generate(
-        model, audio, mask, torch.tensor([0, 3]), torch.tensor([4, 3]), fret_temperature
+        model,
+        audio,
+        mask,
+        torch.tensor([0, 3]),
+        torch.tensor([4, 3]),
+        fret_temperature,
+        timing_temperature=timing_temperature,
     )
     rows = zip(tokens.tolist(), sustain.tolist(), (4, 3), ('easy', 'expert'), strict=True)
     for row, sus, n_beats, difficulty in rows:

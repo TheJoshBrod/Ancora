@@ -25,6 +25,7 @@ from ancora.model.constants import (
     MEL_BINS,
     MEL_PATCH,
     N_SUSTAIN,
+    TIMING_TOP_P,
 )
 from ancora.model.schemas import ModelConfig
 
@@ -221,7 +222,14 @@ def sample_top_p(logits, top_p):
 
 @torch.no_grad()
 def generate(
-    model: ChartModel, audio, audio_mask, difficulty, n_beats, fret_temperature=0.0, note_bias=0.0
+    model: ChartModel,
+    audio,
+    audio_mask,
+    difficulty,
+    n_beats,
+    fret_temperature=0.0,
+    note_bias=0.0,
+    timing_temperature=0.0,
 ):
     memory, memory_mask = model.encode(audio, audio_mask)
     b, device = audio.shape[0], audio.device
@@ -239,6 +247,9 @@ def generate(
         masked = logits[:, -1].float().masked_fill(~allowed, -torch.inf)
         masked[:, POS_OFFSET:FRETS_OFFSET] -= note_bias
         nxt = masked.argmax(-1)
+        if timing_temperature:
+            sampled = sample_top_p(masked / timing_temperature, TIMING_TOP_P)
+            nxt = torch.where(after_pos, nxt, sampled)
         if fret_temperature:
             sampled = sample_top_p(masked / fret_temperature, FRET_TOP_P)
             nxt = torch.where(after_pos, sampled, nxt)
@@ -262,6 +273,7 @@ def chart_song(
     device='cpu',
     fret_temperature=0.0,
     note_bias=0.0,
+    timing_temperature=0.0,
 ):
     window = model.config.window_beats
     n_total = len(beat_times_s)
@@ -286,6 +298,7 @@ def chart_song(
             torch.tensor(sizes, device=device),
             fret_temperature,
             note_bias,
+            timing_temperature,
         )
         for start, tok, sus in zip(batch, tokens.cpu().numpy(), sustain.cpu().numpy(), strict=True):
             notes += [(start + beat, frets, s) for beat, frets, s in detokenize(tok, sus)]

@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--artist', default='Unknown')
     parser.add_argument('--difficulties', nargs='+', default=list(DIFFICULTIES))
     parser.add_argument('--fret-temperature', type=float, default=FRET_TEMPERATURE)
+    parser.add_argument('--timing-temperature', type=float, default=0.0)
     parser.add_argument(
         '--note-bias',
         type=float,
@@ -38,6 +39,7 @@ def main():
         device=args.device,
         fret_temperature=args.fret_temperature,
         note_bias=args.note_bias,
+        timing_temperature=args.timing_temperature,
     )
     notes = chart_audio(
         args.audio,

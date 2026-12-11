@@ -17,9 +17,11 @@ uv run scripts/evaluate.py --charter model --checkpoint outputs/run1/best.pt \
   song library must still be where preprocessing found it.
 - `--baseline`: another run's `rows.jsonl`. Prints a paired per-song comparison of F1, lane
   and contour accuracy with a sign-flip permutation p-value.
-- `--fret-temperature` (default 0.8): how the model picks frets. Timing is always the most
-  likely choice; frets are sampled at this temperature from the most likely ones covering
-  90% of the probability. 0 always picks the most likely fret.
+- `--fret-temperature` (default 0.8): how the model picks frets. Frets are sampled at this
+  temperature from the most likely ones covering 90% of the probability. 0 always picks the
+  most likely fret.
+- `--timing-temperature` (default 0): the same for note timing (the next note's position or
+  the next beat). 0 always picks the most likely, which tends to write an even grid.
 - `--beats` (default `chart`): beats the charter gets. `chart` is the chart's own tempo map;
   `tracker` is Beat This! beats, read from `data/tokens/<song_id>/beats_tracker.npz` when
   saved and tracked from the audio otherwise. Scoring is in seconds either way, against the

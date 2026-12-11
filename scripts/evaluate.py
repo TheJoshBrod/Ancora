@@ -68,6 +68,12 @@ def main():
         help='Sampling temperature for model frets; 0 picks the most likely fret',
     )
     parser.add_argument(
+        '--timing-temperature',
+        type=float,
+        default=0.0,
+        help='Sampling temperature for note timing; 0 (default) picks the most likely position',
+    )
+    parser.add_argument(
         '--note-bias',
         type=float,
         nargs='+',
@@ -95,6 +101,7 @@ def main():
             'device': args.device,
             'fret_temperature': args.fret_temperature,
             'note_bias': args.note_bias,
+            'timing_temperature': args.timing_temperature,
         }
         if args.charter == 'model'
         else {}
