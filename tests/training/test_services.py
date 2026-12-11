@@ -114,7 +114,7 @@ def test_train_writes_checkpoints_and_metrics(tmp_path, features):
     lines = _metrics(out)
     assert [m['epoch'] for m in lines] == [1, 2]
     assert all(math.isfinite(m['train_loss']) and math.isfinite(m['val_loss']) for m in lines)
-    assert all(math.isfinite(m['val_loss_shuffled_audio']) for m in lines)
+    assert all(math.isfinite(m['val_audio_gap']) for m in lines)
     assert all(0.0 <= m['val_f1'] <= 1.0 for m in lines)
     assert (out / 'last.pt').exists() and best == out / 'best.pt'
     assert load_model(best).config.features == features

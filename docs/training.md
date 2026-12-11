@@ -34,10 +34,10 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
   input, on the same scale as the audio positions, so the decoder knows where in the audio it
   is. Mel only.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
-  Each check also logs `val_loss_shuffled_audio`: the val loss with every window given another
-  window's audio (shuffled order, so usually another song). The log line shows the difference as
-  `audio gap`. Near zero means the decoder ignores the audio; it should grow as the model learns to
-  listen (audio2chart, arXiv:2511.03337, App. C). It costs a second pass over the val windows.
+  Each check also logs `val_audio_gap` (`audio gap` in the log line): how much the val loss rises
+  when every window gets another window's audio, scored on the same shuffled batches so only the
+  audio differs. Near zero means the decoder ignores the audio; it should grow as the model learns
+  to listen (audio2chart, arXiv:2511.03337, App. C). It costs two more passes over the val windows.
   Every second check also logs the loss on the test split (`test_loss` in `metrics.jsonl`) to
   watch that val and test agree. It is never used to pick `best.pt` or to stop.
 - `--patience` (default 3): stop after this many validation checks without improvement.
