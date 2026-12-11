@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="680" height="575" viewBox="0 0 680 575" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="595" viewBox="0 0 680 595" role="img">
 <title>Ancora chart model architecture</title>
-<desc>Encoder-decoder Transformer drawn bottom to top. Encoder: audio window, frontend, positional encoding, 4 pre-norm blocks of self-attention and feed-forward. Decoder: previous tokens, token embedding plus positional encoding and difficulty embedding, 4 pre-norm blocks of masked self-attention, cross-attention over encoder memory and feed-forward, then final norm and two linear heads for next token and sustain class.</desc>
+<desc>Encoder-decoder Transformer drawn bottom to top. Encoder: audio window, frontend, positional encoding, 4 pre-norm blocks of self-attention and feed-forward. Decoder: previous tokens, token embedding plus positional encoding, an optional time encoding and difficulty embedding, 4 pre-norm blocks of masked self-attention, cross-attention over encoder memory and feed-forward, then final norm and two linear heads for next token and sustain class.</desc>
 <style>
 text { font-family: 'Latin Modern Roman', 'CMU Serif', Georgia, serif; fill: #1a1a1a; }
 .t { font-size: 14px; }
@@ -16,7 +16,7 @@ text { font-family: 'Latin Modern Roman', 'CMU Serif', Georgia, serif; fill: #1a
 .sum { fill: none; stroke: #1a1a1a; stroke-width: 0.75; }
 </style>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#1a1a1a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
-<rect width="680" height="575" fill="#ffffff"/>
+<rect width="680" height="595" fill="#ffffff"/>
 <rect class="block" x="100" y="224" width="200" height="150" rx="10"/>
 <rect class="block" x="380" y="156" width="200" height="218" rx="10"/>
 <text class="t" x="90" y="303" text-anchor="end">4×</text>
@@ -42,8 +42,10 @@ text { font-family: 'Latin Modern Roman', 'CMU Serif', Georgia, serif; fill: #1a
 <circle class="sum" cx="480" cy="400" r="9"/><path class="sum" d="M474 400H486M480 394V406"/>
 <text class="ts" x="140" y="404" text-anchor="end">Positional enc.</text>
 <line class="arr" x1="146" y1="400" x2="189" y2="400" marker-end="url(#arrow)"/>
-<text class="ts" x="420" y="404" text-anchor="end">Pos. enc.</text>
-<line class="arr" x1="426" y1="400" x2="469" y2="400" marker-end="url(#arrow)"/>
+<text class="ts" x="420" y="392" text-anchor="end">Pos. enc.</text>
+<line class="arr" x1="426" y1="388" x2="470" y2="396" marker-end="url(#arrow)"/>
+<text class="ts" x="420" y="420" text-anchor="end">Time enc.</text>
+<line class="arr" x1="426" y1="416" x2="470" y2="405" stroke-dasharray="3 2" marker-end="url(#arrow)"/>
 <text class="ts" x="540" y="404">Difficulty <tspan class="i">e</tspan><tspan class="i" dy="3" font-size="9">d</tspan></text>
 <line class="arr" x1="535" y1="400" x2="491" y2="400" marker-end="url(#arrow)"/>
 <text class="t" x="200" y="498" text-anchor="middle">Audio window <tspan class="i">a</tspan></text>
@@ -72,4 +74,5 @@ text { font-family: 'Latin Modern Roman', 'CMU Serif', Georgia, serif; fill: #1a
 <path class="arr" d="M200 238V196H370V250H398" marker-end="url(#arrow)"/>
 <text class="ts i" x="285" y="188" text-anchor="middle">memory</text>
 <text class="ts" x="340" y="556" text-anchor="middle"><tspan font-weight="bold">Figure 1.</tspan> Ancora chart model. Pre-norm residual blocks, <tspan class="i">N</tspan> = 4, <tspan class="i">d</tspan> = 256, 4 heads.</text>
+<text class="ts" x="340" y="576" text-anchor="middle">Dashed: optional time encoding (<tspan font-family="monospace">--time-embed</tspan>), each token's musical time on the audio's position scale.</text>
 </svg>
