@@ -216,13 +216,21 @@ def chart_quality(model, data_dir, song_ids, device, beats='chart'):
             ref = detokenize(ref_tokens, tokens[f'{d}_{beats}_sustain'])
             pred = chart_song(model, features, song_beats, d, device)
             rows.append(
-                score_chart(_in_seconds(ref, song_beats), _in_seconds(pred, song_beats), offset=0.0)
+                score_chart(
+                    _in_seconds(ref, song_beats),
+                    _in_seconds(pred, song_beats),
+                    beats=song_beats,
+                    offset=0.0,
+                    align_offset=0.0,
+                )
             )
     model.train()
     if not rows:
         return {}
     return {
         'val_f1': float(np.mean([r['f1'] for r in rows])),
+        'val_f1_over_grid': float(np.mean([r['f1_over_grid'] for r in rows])),
+        'val_beat_pattern': float(np.mean([r['beat_pattern'] for r in rows])),
         'val_lane_accuracy': float(np.mean([r['lane_accuracy'] for r in rows])),
         'val_contour_accuracy': float(np.mean([r['contour_accuracy'] for r in rows])),
     }
@@ -297,16 +305,17 @@ def train(data_dir, out_dir, model_config: ModelConfig, config: TrainConfig):
         with (out_dir / 'metrics.jsonl').open('a') as f:
             f.write(json.dumps(metrics) + '\n')
         logger.info(
-            "epoch %d  step %d  train %.4f  val %s  f1 %s",
+            "epoch %d  step %d  train %.4f  val %s  f1 %s  vs grid %s",
             epoch,
             step,
             train_loss,
             'n/a' if val_loss is None else f'{val_loss:.4f}',
             f"{quality['val_f1']:.4f}" if quality else 'n/a',
+            f"{quality['val_f1_over_grid']:+.4f}" if quality else 'n/a',
         )
         save_model(model, out_dir / 'last.pt', **metrics)
         loss = train_loss if val_loss is None else val_loss
-        score = quality['val_f1'] if quality else -loss
+        score = quality['val_f1_over_grid'] if quality else -loss
         if score > best:
             best, since_best = score, 0
             save_model(model, out_dir / 'best.pt', **metrics)

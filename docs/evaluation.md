@@ -53,3 +53,20 @@ The printed table:
 | contour | whether each step between matched notes goes up, down or stays on the same lowest lane, as in the chart |
 | count | predicted notes / reference notes, mean over charts. A few charts with 1-3 notes give ratios in the hundreds, so this is far above the pooled ratio (total predicted / total reference notes) |
 | offset | mean per-song time offset found by the search (±200 ms) |
+
+A second table compares each chart against a metronome. A steady note on every 8th already scores
+F1 of about 0.70 on Hard and Expert, so plain F1 can't tell a model from a grid. These columns can.
+Predicted charts are aligned to the reference with a ±25 ms window here, instead of ±100 ms, so a
+grid can't lock on half a beat out of phase.
+
+| Column | Meaning |
+| --- | --- |
+| grid F1 | F1 of the best metronome (a note every beat, 8th or 16th) on the reference chart's own beats |
+| F1 tight | F1 within ±100 ms after the ±25 ms alignment |
+| vs grid | F1 tight minus grid F1. 0 is no better than a metronome; this picks `best.pt` in training |
+| pattern | per beat, the overlap of predicted and reference note positions at 1/12-beat resolution, averaged over beats where either has a note |
+| rhythm | Jensen-Shannon divergence (0-1) between the predicted and reference mix of gaps between notes; 0 is the same mix |
+| repeat, rep ref | share of notes with the same frets as the previous note, predicted and reference |
+| run, run ref | longest run of notes on the same frets, predicted and reference |
+
+`--baseline` also compares `vs grid` and `pattern`, when both runs have them.

@@ -4,10 +4,13 @@ from test_factories import write_chart
 
 from ancora.data.chart.services import load_chart
 from ancora.eval.services import (
+    beat_pattern_match,
     evaluate,
     match_onsets,
     oracle,
     paired_compare,
+    repetition,
+    rhythm_divergence,
     score_chart,
     subdivision_labels,
     summarize,
@@ -164,3 +167,40 @@ def test_recall_by_subdivision_uses_reference_labels():
     by = summarize(rows)['expert']['recall_by_subdivision']
     assert by['4th'] == {'recall': 1, 'n_ref': 12} and by['8th'] == {'recall': 1, 'n_ref': 12}
     assert by['12th'] == {'recall': 0, 'n_ref': 12}
+
+
+BEATS = np.arange(0, 16) * 0.5
+
+
+def _on_beats(positions, frets):
+    return _chart(np.interp(positions, np.arange(len(BEATS)), BEATS), frets)
+
+
+def test_a_metronome_scores_no_better_than_the_grid():
+    syncopated = [p + o for p in range(0, 14, 2) for o in (0, 0.75, 1.5)]
+    ref = _on_beats(syncopated, [G, R, Y] * 7)
+    eighths = np.arange(0, 15, 0.5)
+    metronome = score_chart(ref, _on_beats(eighths, [G] * len(eighths)), beats=BEATS)
+    exact = score_chart(ref, ref, beats=BEATS)
+    assert metronome['f1_over_grid'] <= 1e-9
+    assert metronome['repeat_rate'] == 1 and metronome['longest_run'] == len(eighths)
+    assert (
+        exact['f1_over_grid'] == pytest.approx(1 - exact['grid_f1']) and exact['f1_over_grid'] > 0
+    )
+    assert exact['beat_pattern'] == 1 and exact['rhythm_divergence'] == 0
+
+
+def test_beat_pattern_counts_each_beat_once():
+    assert beat_pattern_match([0, 0.5, 1, 1.5], [0, 1]) == pytest.approx(0.5)
+    assert beat_pattern_match([0, 1], [0.25, 1]) == pytest.approx(0.5)
+
+
+def test_rhythm_divergence_compares_gap_mix():
+    eighths, quarters = np.arange(0, 8, 0.5), np.arange(0, 8, 1.0)
+    assert rhythm_divergence(eighths, eighths) == 0
+    assert rhythm_divergence(eighths, quarters) == pytest.approx(1)
+
+
+def test_repetition_rate_and_longest_run():
+    assert repetition([G, G, G, R, R]) == (0.75, 3)
+    assert repetition([G]) == (0.0, 1)

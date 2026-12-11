@@ -30,12 +30,16 @@ uv run scripts/train.py --data data --out outputs/run1 --features mel
   no more notes in a beat. One value, or four for easy medium hard expert. Above 1, extra
   notes cost more. `2 1 2 1` made Easy write half the real notes and cost 0.075 test F1, so
   keep 1.
+- `--time-embed`: add each chart token's musical time (beat x 48 + position) to the decoder
+  input, on the same scale as the audio positions, so the decoder knows where in the audio it
+  is. Mel only.
 - `--eval-every` (default 0): validate every N optimizer steps instead of once per epoch.
 - `--patience` (default 3): stop after this many validation checks without improvement.
   0 never stops early.
 - `--val-f1-songs` (default 50): at each check, chart this many val songs from their saved
-  features and score them against their tokenized charts. `best.pt` is chosen by this F1;
-  with 0 it is chosen by val loss.
+  features and score them against their tokenized charts. `best.pt` is chosen by F1 minus
+  the best metronome's F1 (`vs grid` in [evaluation](evaluation.md#outputs)), since plain F1
+  rewards a note on every 8th; with 0 it is chosen by val loss.
 - `--epochs`, `--batch-size`, `--lr`, `--grad-accum`, `--lane-shift-p`, `--workers`,
   `--seed`, `--device`.
 

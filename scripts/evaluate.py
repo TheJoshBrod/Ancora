@@ -19,18 +19,31 @@ COLUMNS = (
     ('count_ratio', 'count', '{:.2f}'),
     ('offset_s', 'offset', '{:+.3f}'),
 )
-COMPARE_METRICS = ('f1', 'lane_accuracy', 'contour_accuracy')
+GRID_COLUMNS = (
+    ('grid_f1', 'grid F1', '{:.3f}'),
+    ('f1_aligned', 'F1 tight', '{:.3f}'),
+    ('f1_over_grid', 'vs grid', '{:+.3f}'),
+    ('beat_pattern', 'pattern', '{:.3f}'),
+    ('rhythm_divergence', 'rhythm', '{:.3f}'),
+    ('repeat_rate', 'repeat', '{:.2f}'),
+    ('repeat_rate_ref', 'rep ref', '{:.2f}'),
+    ('longest_run', 'run', '{:.0f}'),
+    ('longest_run_ref', 'run ref', '{:.0f}'),
+)
+COMPARE_METRICS = ('f1', 'f1_over_grid', 'beat_pattern', 'lane_accuracy', 'contour_accuracy')
 
 
-def print_summary(summary):
-    print(f"{'':8}" + ''.join(f'{title:>9}' for _, title, _ in COLUMNS))
+def print_summary(summary, columns=COLUMNS):
+    print(f"{'':8}" + ''.join(f'{title:>9}' for _, title, _ in columns))
     for group, stats in summary.items():
-        print(f'{group:8}' + ''.join(f'{fmt.format(stats[k]):>9}' for k, _, fmt in COLUMNS))
+        print(f'{group:8}' + ''.join(f'{fmt.format(stats[k]):>9}' for k, _, fmt in columns))
 
 
 def print_comparison(baseline_rows, rows):
     print('\nvs baseline (per-song mean, paired sign-flip test):')
     for metric in COMPARE_METRICS:
+        if metric not in baseline_rows[0] or metric not in rows[0]:
+            continue
         c = paired_compare(baseline_rows, rows, metric)
         print(
             f"{metric:14} delta {c['mean_delta']:+.3f}  p={c['p_value']:.3f}  "
@@ -95,6 +108,8 @@ def main():
         args.beats,
     )
     print_summary(summary)
+    print('\nvs the best metronome on the chart\'s own beats (aligned within ±25 ms):')
+    print_summary(summary, GRID_COLUMNS)
     if args.baseline:
         print_comparison(read_rows(args.baseline), rows)
 

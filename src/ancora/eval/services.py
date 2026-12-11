@@ -11,6 +11,10 @@ ONSET_TOLERANCE_S = 0.1
 TIGHT_TOLERANCES_S = (0.02, 0.05)
 MAX_OFFSET_S = 0.2
 OFFSET_STEP_S = 0.005
+ALIGN_TOLERANCE_S = 0.025
+GRID_STEPS_BEATS = (1.0, 0.5, 0.25)
+PATTERN_SLOTS = 12
+MAX_GAP_BEATS = 4
 SUMMARY_KEYS = (
     'f1',
     'f1_20ms',
@@ -24,6 +28,15 @@ SUMMARY_KEYS = (
     'sustain_accuracy',
     'count_ratio',
     'offset_s',
+    'f1_aligned',
+    'grid_f1',
+    'f1_over_grid',
+    'beat_pattern',
+    'rhythm_divergence',
+    'repeat_rate',
+    'repeat_rate_ref',
+    'longest_run',
+    'longest_run_ref',
 )
 SUBDIVISIONS = {1: '4th', 2: '8th', 3: '12th', 4: '16th', 6: '24th', 8: '32nd'}
 
@@ -103,6 +116,82 @@ def _times(events):
     return np.array([e[0] for e in events], dtype=np.float64)
 
 
+def grid_f1(ref_t, beats, tol=ONSET_TOLERANCE_S):
+    best = 0.0
+    for step in GRID_STEPS_BEATS:
+        grid = times_from_beat_positions(np.arange(0, len(beats) - 1, step), beats)
+        best = max(best, _f1(len(match_onsets(ref_t, grid, tol)), len(ref_t), len(grid)))
+    return best
+
+
+def _beat_slots(positions):
+    by_beat = {}
+    for slot in np.round(np.asarray(positions) * PATTERN_SLOTS).astype(int):
+        by_beat.setdefault(slot // PATTERN_SLOTS, set()).add(slot % PATTERN_SLOTS)
+    return by_beat
+
+
+def beat_pattern_match(ref_pos, pred_pos):
+    ref, pred = _beat_slots(ref_pos), _beat_slots(pred_pos)
+    return _mean(
+        [
+            len(ref.get(b, set()) & pred.get(b, set()))
+            / len(ref.get(b, set()) | pred.get(b, set()))
+            for b in ref.keys() | pred.keys()
+        ]
+    )
+
+
+def _gap_histogram(positions):
+    n_bins = MAX_GAP_BEATS * PATTERN_SLOTS + 1
+    gaps = np.round(np.diff(np.sort(positions)) * PATTERN_SLOTS).astype(int)
+    return np.bincount(np.clip(gaps, 0, n_bins - 1), minlength=n_bins).astype(np.float64)
+
+
+def rhythm_divergence(ref_pos, pred_pos):
+    p, q = _gap_histogram(ref_pos), _gap_histogram(pred_pos)
+    if not p.sum() or not q.sum():
+        return 1.0
+    p, q = p / p.sum(), q / q.sum()
+    m = (p + q) / 2
+
+    def kl(a):
+        nz = a > 0
+        return float(np.sum(a[nz] * np.log2(a[nz] / m[nz])))
+
+    return (kl(p) + kl(q)) / 2
+
+
+def repetition(frets):
+    if len(frets) < 2:
+        return 0.0, len(frets)
+    same = [a == b for a, b in itertools.pairwise(frets)]
+    longest = run = 1
+    for s in same:
+        run = run + 1 if s else 1
+        longest = max(longest, run)
+    return float(np.mean(same)), longest
+
+
+def _grid_scores(ref_t, pred_t, ref_f, pred_f, beats, tol):
+    f1_aligned = _f1(len(match_onsets(ref_t, pred_t, tol)), len(ref_t), len(pred_t))
+    grid = grid_f1(ref_t, beats, tol)
+    ref_pos, pred_pos = _beat_positions(ref_t, beats), _beat_positions(pred_t, beats)
+    repeat, longest = repetition(pred_f)
+    repeat_ref, longest_ref = repetition(ref_f)
+    return {
+        'f1_aligned': f1_aligned,
+        'grid_f1': grid,
+        'f1_over_grid': f1_aligned - grid,
+        'beat_pattern': beat_pattern_match(ref_pos, pred_pos),
+        'rhythm_divergence': rhythm_divergence(ref_pos, pred_pos),
+        'repeat_rate': repeat,
+        'repeat_rate_ref': repeat_ref,
+        'longest_run': longest,
+        'longest_run_ref': longest_ref,
+    }
+
+
 def best_offset(charts, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, step=OFFSET_STEP_S):
     n_steps = round(max_offset / step)
     best_key, offset = None, 0.0
@@ -127,6 +216,7 @@ def score_chart(
     step=OFFSET_STEP_S,
     beats=None,
     offset=None,
+    align_offset=None,
 ):
     ref_t, pred_t = _times(ref), _times(pred)
     ref_f, pred_f = [e[1] for e in ref], [e[1] for e in pred]
@@ -166,6 +256,23 @@ def score_chart(
         'n_pred': n_pred,
         'n_match': n_match,
         'subdivisions': {} if beats is None else _subdivision_counts(ref_t, matches, beats),
+        **(
+            {}
+            if beats is None
+            else _grid_scores(
+                ref_t,
+                pred_t
+                + (
+                    best_offset([(ref_t, pred_t)], ALIGN_TOLERANCE_S, max_offset, step)
+                    if align_offset is None
+                    else align_offset
+                ),
+                ref_f,
+                pred_f,
+                beats,
+                tol,
+            )
+        ),
     }
 
 
@@ -186,14 +293,21 @@ def evaluate(songs, predict, tol=ONSET_TOLERANCE_S, max_offset=MAX_OFFSET_S, ste
             d: (playable_events(chart, d), predict(song_id, d, beats))
             for d in chart.difficulties_present()
         }
-        offset = best_offset(
-            [(_times(ref), _times(pred)) for ref, pred in charts.values()], tol, max_offset, step
-        )
+        pairs = [(_times(ref), _times(pred)) for ref, pred in charts.values()]
+        offset = best_offset(pairs, tol, max_offset, step)
+        align_offset = best_offset(pairs, ALIGN_TOLERANCE_S, max_offset, step)
         rows += [
             {
                 'song_id': song_id,
                 'difficulty': d,
-                **score_chart(ref, pred, tol, beats=chart.beat_times(), offset=offset),
+                **score_chart(
+                    ref,
+                    pred,
+                    tol,
+                    beats=chart.beat_times(),
+                    offset=offset,
+                    align_offset=align_offset,
+                ),
             }
             for d, (ref, pred) in charts.items()
         ]
@@ -220,7 +334,7 @@ def summarize(rows):
         name: {
             'n_charts': len(g),
             'f1_pooled': _f1(*(sum(r[k] for r in g) for k in ('n_match', 'n_ref', 'n_pred'))),
-            **{k: _mean([r[k] for r in g]) for k in SUMMARY_KEYS},
+            **{k: _mean([r[k] for r in g if k in r]) for k in SUMMARY_KEYS},
             'recall_by_subdivision': _pooled_subdivisions(g),
         }
         for name, g in groups.items()
